@@ -16,7 +16,7 @@ const TOOLS = [
   {
     name: "opensky_do",
     description:
-      "Delegate a multi-step desktop job to Opensky's warm persistent AI GUI worker (defaults to gpt-6.1-terra on your ChatGPT subscription) and receive a structured report of actions, observations, problems and solutions — without bloating your context with intermediate screenshots. Pass `session_id` to continue a previous multi-turn worker conversation.",
+      "Delegate a multi-step desktop job to Opensky's warm persistent AI GUI worker (defaults to gpt-6.2-sol on your ChatGPT subscription) and receive a structured report of actions, observations, problems and solutions — without bloating your context with intermediate screenshots. Pass `session_id` to continue a previous multi-turn worker conversation.",
     annotations: {
       readOnlyHint: false,
       destructiveHint: true,
@@ -54,7 +54,7 @@ const TOOLS = [
         },
         model: {
           type: "string",
-          description: "Model ID (default: gpt-6.1-terra).",
+          description: "Model ID (default: gpt-6.2-sol).",
         },
         max_rounds: {
           type: "integer",
@@ -73,7 +73,7 @@ const TOOLS = [
   {
     name: "opensky_inspect",
     description:
-      "Fast read-only visual inspection on the warm gpt-6.1-terra worker. Captures the active monitor or a tightly cropped Mango window via single-pass grim JPEG, answers your question or diagnoses UI issues, and returns only concise text.",
+      "Fast read-only visual inspection on the warm gpt-6.2-sol worker. Captures the active monitor or a tightly cropped Mango window via single-pass grim JPEG, answers your question or diagnoses UI issues, and returns only concise text.",
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,

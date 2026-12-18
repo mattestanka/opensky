@@ -1215,8 +1215,7 @@ function createDesktopTools({
       );
       const dataUrl = `data:${shot._image.mimeType};base64,${shot._image.data}`;
       const providerId = args.provider || "chatgpt";
-      const model =
-        args.model || (providerId === "chatgpt" ? "gpt-6.1-terra" : undefined);
+      const model = args.model || undefined;
       const { _image, ...shotMeta } = shot;
 
       if (providerId === "chatgpt" && pool) {
@@ -1344,8 +1343,7 @@ function createDesktopTools({
       }
 
       const providerId = args.provider || "chatgpt";
-      const model =
-        args.model || (providerId === "chatgpt" ? "gpt-6.1-terra" : undefined);
+      const model = args.model || undefined;
       const maxRounds = Math.max(
         1,
         Math.min(20, Number(args.max_rounds ?? 12)),
@@ -1625,19 +1623,19 @@ function createDesktopTools({
             status: "needs_approval",
             summary: msg,
             pending_approval: pendingApproval,
-            model: model || "gpt-6.1-terra",
+            model: model || "gpt-6.2-sol",
           };
         } else if (/took control|Stopped via/i.test(msg)) {
           outcome = {
             status: "paused",
             summary: msg,
-            model: model || "gpt-6.1-terra",
+            model: model || "gpt-6.2-sol",
           };
         } else {
           outcome = {
             status: "error",
             summary: msg,
-            model: model || "gpt-6.1-terra",
+            model: model || "gpt-6.2-sol",
           };
         }
       } finally {

@@ -9,8 +9,12 @@ class Visibility {
     if (!this.parked && !this.win.isDestroyed() && !this.win.isVisible())
       this.win.showInactive();
   }
-  park(point) {
-    if (this.win.isDestroyed() || !this.win.isVisible() || this.win.isFocused())
+  park(point, { force = false } = {}) {
+    if (
+      this.win.isDestroyed() ||
+      !this.win.isVisible() ||
+      (!force && this.win.isFocused())
+    )
       return false;
     if (point) {
       const b = this.win.getBounds();

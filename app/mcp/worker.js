@@ -150,7 +150,9 @@ class WorkerPool {
     }
     const chosen = requestedModel
       ? models.find((m) => m.id === requestedModel)
-      : models.find((m) => m.id === "gpt-6.1-terra") || models[0];
+      : models.find((m) => m.id === "gpt-6.2-sol") ||
+        models.find((m) => m.id === "gpt-6.1-terra") ||
+        models[0];
     if (!chosen)
       throw Error(
         `ChatGPT vision model "${requestedModel}" is not available on this account.`,

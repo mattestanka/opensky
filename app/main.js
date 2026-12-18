@@ -916,7 +916,7 @@ handle("testAccess", async () => {
   refreshSettings();
   return state;
 });
-const layout = new BarBounds();
+const layout = new BarBounds({ bottom: !!driver.mango });
 // On Mango, XWayland doesn't know about Wayland layer-shell status bars
 // (e.g. Noctalia at the top edge), so reserve 38px at the top when unshifted.
 function barArea(display = shared()) {
@@ -1739,7 +1739,8 @@ async function execute(steps, localOnly, resolveStep) {
     } else if (p) {
       const start = last;
       const frames = config.slow ? 16 : 1;
-      if (pointerInput && visibility.park(p)) await delay(35);
+      if (pointerInput && visibility.park(p, { force: !!driver.mango }))
+        await delay(35);
       for (let i = 1; i <= frames; i++) {
         // Compare before the pointer gets there. A link that lights up under it
         // is Opensky's own doing.
@@ -1757,7 +1758,7 @@ async function execute(steps, localOnly, resolveStep) {
       if (a.includes("click")) await check();
     }
     if (!ownPointer && pointerInput) {
-      if (!p && visibility.park(last)) {
+      if (!p && visibility.park(last, { force: !!driver.mango })) {
         await delay(35);
         await check();
       }

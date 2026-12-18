@@ -641,7 +641,7 @@ function linux(
         const tool = pointerTool();
         let gain = mangoGain ?? (tool === "wlrctl" ? 1 : 0.5);
         let cur = await mangoCursor(signal);
-        for (let i = 0; i < 6; i++) {
+        for (let i = 0; i < 10; i++) {
           signal?.throwIfAborted();
           const dx = x - cur.x,
             dy = y - cur.y;
