@@ -765,3 +765,57 @@ test("desktop_clipboard supports read, write, list_types and safe paste_text wit
   assert.equal(pasted.clipboard_restored, true);
   assert.equal(clip, "original-clip");
 });
+
+test("opensky_do defaults pause_on_move to false so mouse motion does not abort", async () => {
+  const { createRunner } = require("../app/headless/runner");
+  let pos = { x: 100, y: 100 };
+  let clicks = 0;
+  const driver = {
+    mango: true,
+    typing: () => false,
+    async move(p) {
+      pos = { ...p };
+    },
+    async click() {
+      clicks++;
+    },
+    async press() {},
+    async type() {},
+  };
+  let reads = 0;
+  const screen = {
+    bounds: async () => ({ x: 0, y: 0, width: 1000, height: 1000 }),
+    cursor: async () => {
+      // Simulate user moving mouse across the screen mid-action!
+      reads++;
+      if (reads === 2) pos = { x: 800, y: 800 };
+      return { ...pos };
+    },
+  };
+  const noPause = createRunner({
+    driver,
+    screen,
+    platform: "linux",
+    pauseOnMove: false,
+    delay: async () => {},
+  });
+  await noPause.act([
+    { action: "click", x: 500, y: 500, effect: "none" },
+    { action: "type", text: "ok", effect: "none" },
+  ]);
+  assert.equal(clicks, 1);
+  assert.deepEqual(pos, { x: 500, y: 500 });
+
+  reads = 0;
+  const withPause = createRunner({
+    driver,
+    screen,
+    platform: "linux",
+    pauseOnMove: true,
+    delay: async () => {},
+  });
+  await assert.rejects(
+    withPause.act([{ action: "click", x: 500, y: 500, effect: "none" }]),
+    /Paused/,
+  );
+});

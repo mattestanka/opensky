@@ -41,6 +41,7 @@ function createRunner({
   onMark = () => {},
   slow = false,
   pointer,
+  pauseOnMove = true,
   delay = sleep,
 }) {
   const mode = pointerMode(pointer, platform);
@@ -61,9 +62,10 @@ function createRunner({
     await send("move", target);
     const observed = await read();
     if (samePoint(observed, target)) return;
-    if (!movedDuringAction(mode, target, observed)) {
+    if (!pauseOnMove || !movedDuringAction(mode, target, observed)) {
       await send("move", target);
       if (samePoint(await read(), target)) return;
+      if (!pauseOnMove) return;
     }
     throw Error("Paused · The pointer moved off target");
   }
@@ -84,8 +86,14 @@ function createRunner({
       const exact =
         (method === "click" && exactClick) ||
         (method === "scroll" && step.x != null);
-      if (exact && !samePoint(current, last))
-        throw Error("Paused · The pointer moved off target");
+      if (exact && !samePoint(current, last)) {
+        if (!pauseOnMove) {
+          await driver.move(last);
+          cancelled();
+        } else {
+          throw Error("Paused · The pointer moved off target");
+        }
+      }
       cancelled();
       if (
         windows &&
@@ -111,7 +119,10 @@ function createRunner({
     let last = await screen.cursor();
     const check = async () => {
       const current = await read();
-      if (movedDuringAction(mode, last, current) || driver.typing())
+      if (
+        (pauseOnMove && movedDuringAction(mode, last, current)) ||
+        driver.typing()
+      )
         throw Error("Paused · You took control");
       return current;
     };

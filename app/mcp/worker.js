@@ -221,6 +221,7 @@ class WorkerPool {
     observe,
     act,
     arm,
+    onSession,
     signal,
   }) {
     signal?.throwIfAborted();
@@ -233,6 +234,7 @@ class WorkerPool {
       preferences,
       readOnly,
     });
+    onSession?.(session.id, reused, warm);
     if (this.activeTurns.has(session.threadId))
       throw Error(`Session "${session.id}" already has an active turn.`);
 

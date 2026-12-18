@@ -1305,13 +1305,30 @@ function createDesktopTools({
       throw Error("approval must be one of: matters, strict, inspect, none.");
 
     try {
-      if (args.window_id != null || args.app_id || args.title)
-        await ensureFocus(args, true, job.signal);
+      const targetSelector =
+        args.window_id != null || args.app_id || args.title
+          ? {
+              window_id: args.window_id,
+              app_id: args.app_id,
+              title: args.title,
+            }
+          : null;
+      const pauseOnMove = Boolean(args.pause_on_move);
+      let pinnedMonitor = null;
+      if (targetSelector) {
+        const win = await ensureFocus(targetSelector, true, job.signal);
+        if (win?.monitor && driver.mango) pinnedMonitor = win.monitor;
+      }
 
       // Zero-token fast path for built-in local commands!
       const localStep = shortcuts.match(task);
       if (localStep && approval !== "inspect") {
-        const runner = createRunner({ driver, screen, delay });
+        const runner = createRunner({
+          driver,
+          screen,
+          delay,
+          pauseOnMove,
+        });
         await runner.act([localStep], { signal: job.signal });
         const focused = driver.mango
           ? await driver.focusedWindow(job.signal)
@@ -1344,6 +1361,7 @@ function createDesktopTools({
         driver,
         screen,
         delay,
+        pauseOnMove,
         onMark: (m) => {
           marks.push(m);
           bridge?.mark(m);
@@ -1361,6 +1379,7 @@ function createDesktopTools({
 
       const arm = () => {
         disarm();
+        if (!pauseOnMove) return;
         const moved = watchMovement();
         let reading = false;
         const id = (monitorTimer = setInterval(async () => {
@@ -1378,15 +1397,53 @@ function createDesktopTools({
         }, 60));
       };
 
+      const captureBounds = async (sig) => {
+        if (pinnedMonitor && driver.mango) {
+          const mons = await driver.monitors(sig);
+          const mon = mons.find((m) => m.name === pinnedMonitor);
+          if (mon)
+            return {
+              name: mon.name,
+              x: mon.x,
+              y: mon.y,
+              width: mon.width,
+              height: mon.height,
+            };
+        }
+        return screen.bounds();
+      };
+
+      const captureFrame = async (sig) => {
+        if (pinnedMonitor && driver.mango) {
+          const shot = await desktopScreenshot(
+            {
+              target: "monitor",
+              monitor: pinnedMonitor,
+              format: "jpeg",
+              quality: 78,
+              max_dimension: 1440,
+            },
+            sig,
+          );
+          return `data:${shot._image.mimeType};base64,${shot._image.data}`;
+        }
+        return screen.frame(sig);
+      };
+
       const observe = async () => {
         if (!driver.mango || turnController.signal.aborted) return "";
         try {
           const [snap, mon] = await Promise.all([
             atspi.snapshot(
-              { interactiveOnly: true, maxNodes: 64, maxDepth: 24 },
+              {
+                windowId: args.window_id ?? null,
+                interactiveOnly: true,
+                maxNodes: 64,
+                maxDepth: 24,
+              },
               turnController.signal,
             ),
-            driver.monitor(turnController.signal),
+            captureBounds(turnController.signal),
           ]);
           if (!snap?.atspi_available || !snap.elements?.length) {
             latestControls = [];
@@ -1414,7 +1471,15 @@ function createDesktopTools({
         }
         if (++rounds > maxRounds)
           throw Error(`Reached max_rounds (${maxRounds}).`);
-        const bounds = await screen.bounds();
+        if (targetSelector) {
+          const win = await ensureFocus(
+            targetSelector,
+            true,
+            turnController.signal,
+          );
+          if (win?.monitor && driver.mango) pinnedMonitor = win.monitor;
+        }
+        const bounds = await captureBounds(turnController.signal);
         if (!localOnly && approval !== "none") {
           const focused = driver.mango
             ? await driver.focusedWindow(turnController.signal)
@@ -1468,10 +1533,11 @@ function createDesktopTools({
       const preferences =
         "You are a focused desktop worker delegated by another AI agent on Linux (Mango Wayland). " +
         "Complete the requested desktop job cleanly in as few rounds as possible. " +
-        "For web browsers: use primary+t for a new tab, primary+l for the address bar, primary+w to close a tab, scroll dy of 400-700 for a half-page scroll (positive = down, negative = up), and wait (seconds: 2) after pressing enter on a URL before inspecting. " +
+        "For web browsers: primary+t opens a new tab and already focuses the URL bar (do NOT press primary+l right after primary+t); use primary+l only on an existing tab; use primary+w to close a tab; scroll dy of 400-700 for half a page (positive = down, negative = up); wait once (seconds: 2) after pressing enter on a URL and do not repeat wait once the page text is visible. " +
         "When done or blocked, report back concisely: (1) what you did, (2) what you observed, (3) any problems/errors and suggested solutions.";
 
       let outcome;
+      let activeSessionId = args.session_id || null;
       try {
         if (providerId === "chatgpt" && pool) {
           const res = await pool.runTurn({
@@ -1481,10 +1547,13 @@ function createDesktopTools({
             resetSession: Boolean(args.reset_session),
             readOnly: approval === "inspect",
             preferences,
-            frame: () => screen.frame(turnController.signal),
+            frame: () => captureFrame(turnController.signal),
             observe,
             act,
             arm,
+            onSession: (id) => {
+              activeSessionId = id;
+            },
             signal: turnController.signal,
           });
           outcome = {
@@ -1536,7 +1605,7 @@ function createDesktopTools({
               selected(m) {
                 selectedModel = m;
               },
-              frame: () => screen.frame(turnController.signal),
+              frame: () => captureFrame(turnController.signal),
               observe,
               act,
               done: (text) => finish({ status: "done", summary: text }),
@@ -1603,6 +1672,9 @@ function createDesktopTools({
       }
       return {
         ...outcome,
+        ...(activeSessionId && !outcome.session_id
+          ? { session_id: activeSessionId }
+          : {}),
         rounds,
         actions,
         ...(marks.length ? { marks } : {}),

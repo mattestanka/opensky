@@ -60,6 +60,11 @@ const TOOLS = [
           type: "integer",
           description: "Max tool rounds (default: 12, max: 20).",
         },
+        pause_on_move: {
+          type: "boolean",
+          description:
+            "Pause if the mouse moves (default: false — pauses only via Super+Alt+Esc / `opensky --stop` or cancel).",
+        },
         save_screenshot_path: { type: "string" },
       },
       required: ["task"],

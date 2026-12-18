@@ -1209,7 +1209,9 @@ const pointer = new Pointer({
   toScreen: (p) => (mac ? p : screen.dipToScreenPoint(p)),
 });
 const tookMouse = (from, to) =>
-  !ownPointer && movedDuringAction(config.pointerMode, from, to);
+  !ownPointer &&
+  config.pauseOnMove !== false &&
+  movedDuringAction(config.pointerMode, from, to);
 let monitor;
 function disarm() {
   clearInterval(monitor);
@@ -1236,7 +1238,7 @@ function arm() {
       if (id !== monitor) return;
       if (bar.isDestroyed()) return disarm();
       if (
-        (!ownPointer && moved(current)) ||
+        (!ownPointer && config.pauseOnMove !== false && moved(current)) ||
         driver.typing() ||
         bar.isFocused()
       ) {
