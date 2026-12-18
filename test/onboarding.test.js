@@ -199,6 +199,42 @@ test("permission checks represent the active OS and missing Omarchy tools", () =
     ).input,
     "help",
   );
+  const mangoWlr = permissions(
+    "linux",
+    null,
+    false,
+    { WAYLAND_DISPLAY: "wayland-0" },
+    (bin) => ["wtype", "wlrctl", "grim"].includes(bin),
+    false,
+    true,
+  );
+  assert.deepEqual([mangoWlr.input, mangoWlr.screen], ["ready", "test"]);
+  assert.equal(mangoWlr.detail, "Mango tools found.");
+  const mangoYdotool = permissions(
+    "linux",
+    null,
+    false,
+    { WAYLAND_DISPLAY: "wayland-0" },
+    (bin) => ["wtype", "ydotool", "grim"].includes(bin),
+    false,
+    true,
+  );
+  assert.deepEqual(
+    [mangoYdotool.input, mangoYdotool.screen],
+    ["ready", "test"],
+  );
+  const mangoMissing = permissions(
+    "linux",
+    null,
+    false,
+    { WAYLAND_DISPLAY: "wayland-0" },
+    (bin) => bin === "wtype",
+    false,
+    true,
+  );
+  assert.deepEqual([mangoMissing.input, mangoMissing.screen], ["help", "help"]);
+  assert.match(mangoMissing.detail, /wlrctl/);
+  assert.match(mangoMissing.screenDetail, /grim/);
 });
 test("a covered target parks the bar once and restores it without taking focus", () => {
   let visible = true,

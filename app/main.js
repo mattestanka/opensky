@@ -106,7 +106,7 @@ const {
 const { Numbers, numberCommand } = require("./controls/numbers");
 const { platformAccess } = require("./controls/platform");
 const { pointTarget } = require("./controls/map");
-const { closeLabelWorker } = require("./pointing");
+const { closeLabelWorker, readLabel } = require("./pointing");
 const { isWorkflow, managesWorkflows, workflow } = require("./workflows");
 const {
   approve,
@@ -182,7 +182,7 @@ const shortcuts = new LocalCommands();
 // Keep overlay bounds and input transparency under XWayland. Hyprland handles
 // actual input and capture, including native Wayland clients.
 // GNOME does the same through its desktop portal.
-const compositor = Boolean(driver.hypr || driver.gnome);
+const compositor = Boolean(driver.hypr || driver.mango || driver.gnome);
 if (compositor) app.commandLine.appendSwitch("ozone-platform", "x11");
 // Electron selects Wayland or X11 before running this file. Let the GNOME
 // relaunch pass the original environment to Opensky itself, once.
@@ -300,7 +300,10 @@ function problem(message) {
 }
 const primary = () => screen.getPrimaryDisplay();
 // On GNOME the person picks which display to share.
+// On Mango follow the active monitor reported by the compositor.
 const shared = () => {
+  if (driver.mango && driver.bounds)
+    return portalDisplay(screen.getAllDisplays(), driver.bounds) || primary();
   if (!driver.gnome) return primary();
   const display = portalDisplay(screen.getAllDisplays(), driver.portal.bounds);
   if (!display) throw Error("Can't verify the display selected in GNOME.");
@@ -310,6 +313,7 @@ const apiKey = () => readKey(provider(), config, safeStorage, providerEnv);
 const guard = new Guard({
   access: platformAccess(),
   bounds: () => {
+    if (driver.mango) return driver.bounds || shared().bounds;
     if (
       compositor ||
       (mac && !systemPreferences.isTrustedAccessibilityClient(false))
@@ -419,7 +423,8 @@ function listenForAnswer({ words, answer: reply, level }) {
 }
 const numbers = new Numbers({
   guard,
-  size: () => primary().bounds,
+  size: () =>
+    driver.mango ? driver.bounds || shared().bounds : primary().bounds,
   show: (points) => mark({ action: "numbers", points }),
   hide: clearOverlay,
   click: (step) => act([step]),
@@ -433,6 +438,7 @@ async function navigate(command) {
   shortcuts.reset();
   if (command === "show" && voice && !live?.speech?.recognize)
     return tr("Stop live sharing before showing numbers.");
+  if (driver.mango) await driver.monitor().catch(() => {});
   const token = (numberedEpoch = epoch);
   try {
     if (command === "show" || Number.isInteger(command)) visibility.park();
@@ -449,6 +455,7 @@ const permissionState = () =>
     undefined,
     undefined,
     driver.gnome,
+    driver.mango,
   );
 const login = new Login({ app });
 const updates = new Updates({
@@ -620,6 +627,7 @@ function settings() {
     setupStep: config.setupStep || "",
     platform: process.platform,
     hypr: !!driver.hypr,
+    mango: !!driver.mango,
     gnome: !!driver.gnome,
     permissions: permissionState(),
   };
@@ -975,6 +983,19 @@ async function show({ listen = true } = {}) {
   const opened =
     listen && !bar.isVisible() && !visibility?.parked && !setup?.active;
   if (visibility) visibility.parked = false;
+  if (driver.mango && !bar.isVisible()) {
+    await driver.monitor().catch(() => {});
+    if (bar.isDestroyed()) return;
+    const area = shared().workArea;
+    const current = bar.getBounds();
+    if (
+      current.x + current.width <= area.x ||
+      current.x >= area.x + area.width ||
+      current.y + current.height <= area.y ||
+      current.y >= area.y + area.height
+    )
+      bar.setBounds(layout.place(area, null, current));
+  }
   if (!bar.isFocused()) {
     if (waylandOnly) {
       if (busy) stop();
@@ -1052,7 +1073,7 @@ async function release() {
     return;
   }
   handedBack = performance.now();
-  if (driver.hypr) {
+  if (driver.hypr || driver.mango) {
     await driver.release();
     return;
   }
@@ -1245,6 +1266,18 @@ const media = (kind, arg) =>
 async function takeMedia(kind, arg) {
   if (driver.gnome && kind === "record") shared();
   if (compositor && kind !== "record") {
+    if (kind === "crop" && driver.crop) {
+      const output = await driver.monitor();
+      const shot = await driver.crop(output, arg);
+      if (!shot.length) throw Error("No screen image from the desktop.");
+      return "data:image/png;base64," + shot.toString("base64");
+    }
+    if (kind !== "crop" && driver.frame) {
+      const output = await driver.monitor();
+      const shot = await driver.frame(output);
+      if (!shot.length) throw Error("No screen image from the desktop.");
+      return "data:image/jpeg;base64," + shot.toString("base64");
+    }
     let img = await capture();
     const { width, height } = img.getSize();
     if (kind === "crop") {
@@ -1278,9 +1311,22 @@ async function takeMedia(kind, arg) {
     ui("media", { id, kind, arg, fresh: driver.gnome && kind === "record" });
   });
 }
+function placeOverlay() {
+  const target = shared().bounds;
+  if (!overlay.isVisible()) return overlay.setBounds(target);
+  if (typeof overlay.getBounds !== "function") return;
+  const current = overlay.getBounds();
+  if (
+    current.x !== target.x ||
+    current.y !== target.y ||
+    current.width !== target.width ||
+    current.height !== target.height
+  )
+    overlay.setBounds(target);
+}
 function mark(s) {
   if (!overlay || overlay.isDestroyed()) return;
-  if (!overlay.isVisible()) overlay.setBounds(shared().bounds);
+  placeOverlay();
   overlay.showInactive();
   overlay.webContents.send("mark", s);
   clearTimeout(clearMarks);
@@ -1296,7 +1342,7 @@ async function showPointer({ x, y }) {
   if (!overlay || overlay.isDestroyed()) return;
   clearTimeout(pointerTimer);
   clearTimeout(clearMarks);
-  if (!overlay.isVisible()) overlay.setBounds(shared().bounds);
+  placeOverlay();
   pointing = true;
   overlay.setContentProtection(true);
   overlay.showInactive();
@@ -2189,9 +2235,11 @@ async function run(input) {
     const enterHeld = driver.enterHeld?.();
     const keys = enterHeld ? driver.heldKeys?.() : [];
     let window;
-    // Wayland has no local control map. Don't open GNOME's screen-sharing
-    // dialog just to report that a number command has no matching control.
-    if (!localWorkflow && (command === undefined || !compositor))
+    // Wayland without a local control map skips focus release on number commands.
+    if (
+      !localWorkflow &&
+      (command === undefined || (!driver.hypr && !driver.gnome))
+    )
       window = (await release())?.window;
     if (token !== epoch) return;
     // Keys must reach the window people came from, however they sent this.
@@ -2229,6 +2277,7 @@ async function run(input) {
         finish(result || done, note ? "note" : "done");
       }
     } else {
+      if (driver.mango) await driver.monitor().catch(() => {});
       if (target) {
         arm();
         status(tr("Looking at your screen"));
@@ -2238,6 +2287,23 @@ async function run(input) {
         return;
       }
       if (token !== epoch) return;
+      if (target && (driver.mango || (configured() && !driver.gnome))) {
+        const frame = await media("frame").catch(() => null);
+        if (token !== epoch) return;
+        const found =
+          frame && (await readLabel(frame, target.label, guard.signal));
+        if (token !== epoch) return;
+        if (found) {
+          mark({
+            action: "label",
+            text: target.label,
+            x: found.x,
+            y: found.y,
+          });
+          finish(tr("Marked"));
+          return;
+        }
+      }
       if (!configured()) {
         finish(tr("Couldn’t find that on your screen."), "reply");
         return;

@@ -170,6 +170,8 @@ On GNOME with Wayland, Opensky uses the desktop portal. GNOME asks first and sho
 
 On Hyprland, `grim` can capture a display without a portal prompt. Input tools run as the current user. Never start Opensky as root or disable the Chromium sandbox to fix a launch failure.
 
+On Mango, Opensky connects to the session’s `MANGO_INSTANCE_SIGNATURE` Unix socket as the current user to read the active monitor, cursor position and focused window ID, and to return focus after the bar closes. `grim` captures the active monitor without a portal prompt, `wtype` sends keystrokes, and `wlrctl` (preferred, unprivileged) or `ydotool` sends pointer input. Opensky verifies the focused Mango window ID before sending keystrokes and fails closed on AT-SPI coordinate mismatches or floating-window occlusion.
+
 The [niri and Sway experiment](docs/linux.md#niri-and-sway) accepts four commands directly from the bar and disables voice and model requests. If session detection fails, Opensky exits before loading saved listening preferences. Keyboard commands are disabled because a focus change can redirect keystrokes. Compositor replies can include window titles. Opensky checks focus locally and retains only the window and process IDs and output name. Scrolling goes to the pointer, which can be over another window. `screenshot` uses `grim` without a portal prompt and `wl-copy` to replace the clipboard. Clipboard history tools may keep the image.
 
 See the [MIT license](LICENSE) for warranty terms.

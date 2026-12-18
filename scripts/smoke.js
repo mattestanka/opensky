@@ -40,6 +40,7 @@ delete process.env.OPENROUTER_API_KEY;
 delete process.env.TRUSTEDROUTER_API_KEY;
 delete process.env.GEMINI_API_KEY;
 delete process.env.HYPRLAND_INSTANCE_SIGNATURE;
+delete process.env.MANGO_INSTANCE_SIGNATURE;
 // Never open a page, a system prompt or System Settings during the test.
 shell.opened = [];
 shell.openExternal = async (url) => {
@@ -56,6 +57,7 @@ if (process.platform === "darwin") {
 }
 // The screen is simulated here. Don’t ask GNOME to share the real one.
 delete process.env.WAYLAND_DISPLAY;
+delete process.env.XDG_SESSION_TYPE;
 delete process.env.OPENSKY_WAYLAND_LOCAL;
 // Linux test machines have no system key store. Simulate one that starts locked
 // so setup can show that no key is saved until it opens.

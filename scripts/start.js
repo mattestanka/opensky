@@ -6,7 +6,8 @@ const child = spawn(
   require("electron"),
   [
     // Pass this here so the app doesn't have to relaunch and leave the terminal.
-    ...(process.platform === "linux" && isGnomeWayland(env)
+    ...(process.platform === "linux" &&
+    (isGnomeWayland(env) || env.MANGO_INSTANCE_SIGNATURE)
       ? ["--ozone-platform=x11"]
       : []),
     process.argv[2] || ".",

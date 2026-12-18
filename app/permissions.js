@@ -19,6 +19,7 @@ function permissions(
   env = process.env,
   has = available,
   gnome = false,
+  mango = false,
 ) {
   if (platform === "darwin") {
     const mic = system.getMediaAccessStatus("microphone");
@@ -56,13 +57,18 @@ function permissions(
       screenDetail: "Uses the same GNOME permission as desktop control.",
     };
   }
-  const missing = (hypr ? ["hyprctl", "wtype", "wlrctl"] : ["xdotool"]).filter(
-    (bin) => !has(bin),
-  );
-  const unsupported = env.WAYLAND_DISPLAY && !hypr;
+  const mangoPointer = has("wlrctl") || has("ydotool");
+  const missing = (
+    hypr
+      ? ["hyprctl", "wtype", "wlrctl"]
+      : mango
+        ? ["wtype", ...(mangoPointer ? [] : ["wlrctl"])]
+        : ["xdotool"]
+  ).filter((bin) => !has(bin));
+  const unsupported = env.WAYLAND_DISPLAY && !hypr && !mango;
   return {
     input: unsupported || missing.length ? "help" : "ready",
-    screen: hypr && !has("grim") ? "help" : "test",
+    screen: (hypr || mango) && !has("grim") ? "help" : "test",
     mic: "test",
     detail: unsupported
       ? "Use GNOME, Hyprland or an X11 session."
@@ -70,9 +76,13 @@ function permissions(
         ? "Install " + missing.join(", ") + " and recheck."
         : hypr
           ? "Hyprland tools found. Use one display."
-          : "X11 input via xdotool.",
+          : mango
+            ? "Mango tools found."
+            : "X11 input via xdotool.",
     screenDetail:
-      hypr && !has("grim") ? "Install grim to capture your display." : null,
+      (hypr || mango) && !has("grim")
+        ? "Install grim to capture your display."
+        : null,
   };
 }
 // macOS shows the native prompt once per app identity. After a denial

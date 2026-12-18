@@ -153,6 +153,7 @@
       ],
       "extraResources": [
         "packaging/omarchy/opensky.lua",
+        "packaging/mango/opensky.conf",
         "assets/icon.png"
       ]
     },

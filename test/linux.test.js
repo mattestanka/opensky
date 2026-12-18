@@ -131,3 +131,163 @@ test("meta maps to logo for wtype on Hyprland and stays super for xdotool on X11
     ["xdotool", ["key", "--clearmodifiers", "super+d"], undefined, undefined],
   ]);
 });
+test("Mango uses mmsg, ydotool and wtype for monitors, pointer, clicks, scroll, capture and focus", async () => {
+  const mangoEnv = {
+    MANGO_INSTANCE_SIGNATURE: "/run/user/1000/mango.sock",
+    WAYLAND_DISPLAY: "wayland-0",
+  };
+  let pos = { x: 100, y: 200 };
+  let focusedClient = { id: 11, pid: process.pid + 5, appid: "zen" };
+  const calls = [];
+  const driver = linux(
+    mangoEnv,
+    async (file, args, stdin) => {
+      calls.push([file, args, stdin]);
+      if (file === "mmsg" && args[1] === "all-monitors")
+        return JSON.stringify({
+          monitors: [
+            {
+              name: "DP-1",
+              active: false,
+              x: 1920,
+              y: 0,
+              width: 2560,
+              height: 1440,
+            },
+            {
+              name: "DP-2",
+              active: true,
+              x: 0,
+              y: 323,
+              width: 1920,
+              height: 1080,
+            },
+          ],
+        });
+      if (file === "mmsg" && args[1] === "cursorpos")
+        return JSON.stringify(pos);
+      if (file === "mmsg" && args[1] === "focusing-client")
+        return JSON.stringify(focusedClient);
+      if (file === "mmsg" && args[0] === "dispatch")
+        return JSON.stringify({ success: true });
+      if (file === "ydotool" && args[0] === "mousemove" && args[1] === "--") {
+        pos = {
+          x: pos.x + Number(args[2]) * 2,
+          y: pos.y + Number(args[3]) * 2,
+        };
+      }
+      return Buffer.from("img");
+    },
+    (bin) => bin === "ydotool" || bin === "wtype" || bin === "grim",
+  );
+  assert.equal(driver.mango, true);
+  assert.equal(driver.hypr, false);
+  const mon = await driver.monitor();
+  assert.deepEqual(mon, {
+    name: "DP-2",
+    x: 0,
+    y: 323,
+    width: 1920,
+    height: 1080,
+  });
+  assert.deepEqual(driver.bounds, mon);
+  assert.equal(await driver.keyboardTarget(), "11");
+  focusedClient = { id: 12, pid: process.pid, appid: "electron" };
+  assert.equal(await driver.keyboardTarget(), null);
+  focusedClient = { id: 13, pid: process.pid + 5, appid: "Opensky" };
+  assert.equal(await driver.keyboardTarget(), null);
+  focusedClient = { error: "no focused client" };
+  assert.equal(await driver.keyboardTarget(), null);
+  await driver.frame(mon);
+  await driver.crop(mon, { x: 500, y: 0, w: 500, h: 500 });
+  await driver.move({ x: 300, y: 400 });
+  assert.deepEqual(pos, { x: 300, y: 400 });
+  await driver.click(null, "left", 2);
+  await driver.click(null, "right", 1);
+  await driver.click(null, "middle", 1);
+  await driver.scroll(300);
+  await driver.press("primary+c");
+  await driver.type("hi");
+  await driver.release();
+  await assert.rejects(
+    driver.move({ x: 10, y: 10 }, AbortSignal.abort()),
+    /aborted/,
+  );
+  assert.deepEqual(
+    calls.filter(
+      ([f, a]) =>
+        !(f === "mmsg" && (a[1] === "cursorpos" || a[1] === "focusing-client")),
+    ),
+    [
+      ["mmsg", ["get", "all-monitors"], undefined],
+      [
+        "grim",
+        ["-o", "DP-2", "-s", "0.75", "-t", "jpeg", "-q", "78", "-"],
+        undefined,
+      ],
+      [
+        "grim",
+        ["-g", "960,323 960x540", "-t", "png", "-l", "1", "-"],
+        undefined,
+      ],
+      ["ydotool", ["mousemove", "--", "100", "100"], undefined],
+      ["ydotool", ["click", "-r", "2", "0xC0"], undefined],
+      ["ydotool", ["click", "0xC1"], undefined],
+      ["ydotool", ["click", "0xC2"], undefined],
+      ["ydotool", ["mousemove", "-w", "--", "0", "-3"], undefined],
+      ["wtype", ["-M", "ctrl", "-k", "c", "-m", "ctrl"], undefined],
+      ["wtype", ["-"], "hi"],
+      ["mmsg", ["dispatch", "focuslast"], undefined],
+    ],
+  );
+});
+test("Mango prefers unprivileged wlrctl when installed and handles boundary stalls", async () => {
+  const mangoEnv = {
+    MANGO_INSTANCE_SIGNATURE: "/run/user/1000/mango.sock",
+    WAYLAND_DISPLAY: "wayland-0",
+  };
+  let pos = { x: 50, y: 60 };
+  const calls = [];
+  const driver = linux(
+    mangoEnv,
+    async (file, args) => {
+      calls.push([file, args]);
+      if (file === "mmsg" && args[1] === "cursorpos")
+        return JSON.stringify(pos);
+      if (file === "wlrctl" && args[1] === "move") {
+        pos = {
+          x: Math.min(100, pos.x + Number(args[2])),
+          y: Math.min(100, pos.y + Number(args[3])),
+        };
+      }
+      return "";
+    },
+    (bin) => bin === "wlrctl" || bin === "ydotool",
+  );
+  await driver.move({ x: 90, y: 80 });
+  assert.deepEqual(pos, { x: 90, y: 80 });
+  await driver.move({ x: 500, y: 500 });
+  assert.deepEqual(pos, { x: 100, y: 100 });
+  await driver.click(null, "left", 2);
+  await driver.scroll(-200);
+  assert.deepEqual(
+    calls.filter(([f]) => f === "wlrctl"),
+    [
+      ["wlrctl", ["pointer", "move", "40", "20"]],
+      ["wlrctl", ["pointer", "move", "410", "420"]],
+      ["wlrctl", ["pointer", "move", "400", "400"]],
+      ["wlrctl", ["pointer", "click", "left"]],
+      ["wlrctl", ["pointer", "click", "left"]],
+      ["wlrctl", ["pointer", "scroll", "-2", "0"]],
+    ],
+  );
+  const missing = linux(
+    mangoEnv,
+    async () => "",
+    () => false,
+  );
+  await assert.rejects(
+    missing.click(null, "left", 1),
+    /Install wlrctl or ydotool/,
+  );
+});

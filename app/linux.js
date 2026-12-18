@@ -1,9 +1,52 @@
 // Linux input is deliberately unprivileged. Never interpolate a prompt into a shell.
 const { execFile, spawn } = require("node:child_process");
+const { accessSync, constants } = require("node:fs");
+const net = require("node:net");
 const { homedir } = require("node:os");
+const path = require("node:path");
 const { gnome, isGnomeWayland } = require("./gnome");
 const { normalizeShortcut } = require("./commands");
 const { waylandCommands, scrollSteps } = require("./wayland");
+
+function available(file, env = process.env) {
+  return (env.PATH || "").split(path.delimiter).some((dir) => {
+    if (!dir) return false;
+    try {
+      accessSync(path.join(dir, file), constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function mangoSocket(sock, command, signal) {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const client = net.createConnection(sock);
+    let data = "";
+    let settled = false;
+    const done = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      client.destroy();
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const onAbort = () => done(signal.reason || Error("Cancelled"));
+    const timer = setTimeout(() => done(Error("Mango IPC timed out.")), 3000);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    client.setEncoding("utf8");
+    client.on("connect", () => client.write(command + "\n"));
+    client.on("data", (chunk) => {
+      data += chunk;
+    });
+    client.on("end", () => done(null, data));
+    client.on("error", (error) => done(error));
+  });
+}
 
 function run(file, args, stdin, signal) {
   signal?.throwIfAborted();
@@ -114,7 +157,11 @@ function launch(name, list = apps) {
     });
   });
 }
-function linux(env = process.env, exec = run) {
+function linux(
+  env = process.env,
+  exec = run,
+  has = (bin) => available(bin, env),
+) {
   if (isGnomeWayland(env)) {
     const driver = gnome();
     return {
@@ -128,24 +175,102 @@ function linux(env = process.env, exec = run) {
     };
   }
   const hypr = Boolean(env.HYPRLAND_INSTANCE_SIGNATURE);
+  const mango = Boolean(env.MANGO_INSTANCE_SIGNATURE) && !hypr;
+  let mangoGain = null;
+  let mangoBounds = null;
+  let useMangoSocket = exec === run && Boolean(env.MANGO_INSTANCE_SIGNATURE);
+  function pointerTool() {
+    if (env.OPENSKY_MANGO_POINTER === "wlrctl") return "wlrctl";
+    if (env.OPENSKY_MANGO_POINTER === "ydotool") return "ydotool";
+    if (has("wlrctl")) return "wlrctl";
+    if (has("ydotool")) return "ydotool";
+    throw Error("Install wlrctl or ydotool to use this command.");
+  }
   function supported() {
-    if (!hypr && env.WAYLAND_DISPLAY)
-      throw Error("Input requires GNOME, Hyprland or an X11 session.");
+    if (!hypr && !mango && env.WAYLAND_DISPLAY)
+      throw Error("Input requires GNOME, Hyprland, Mango or an X11 session.");
   }
   async function dispatch(expr) {
     const output = await exec("hyprctl", ["dispatch", expr]);
     if (output.toString().trim() !== "ok")
       throw Error("Hyprland rejected the action. Check your Hyprland version.");
   }
-  return {
+  async function mangoIpc(args, signal) {
+    signal?.throwIfAborted();
+    if (useMangoSocket) {
+      try {
+        return await mangoSocket(
+          env.MANGO_INSTANCE_SIGNATURE,
+          args.join(" "),
+          signal,
+        );
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason || error;
+        useMangoSocket = false;
+      }
+    }
+    return (await exec("mmsg", args, undefined, signal)).toString();
+  }
+  async function mangoJson(args, label, signal) {
+    let parsed;
+    try {
+      parsed = JSON.parse(await mangoIpc(args, signal));
+    } catch {
+      throw Error("Cannot read " + label + ".");
+    }
+    if (parsed && typeof parsed.error === "string")
+      throw Error("Mango rejected the action.");
+    return parsed;
+  }
+  async function mangoCursor(signal) {
+    const { x, y } = await mangoJson(
+      ["get", "cursorpos"],
+      "the Mango pointer",
+      signal,
+    );
+    if (!Number.isFinite(x) || !Number.isFinite(y))
+      throw Error("Cannot read the Mango pointer.");
+    return { x, y };
+  }
+  const driver = {
     hypr,
+    mango,
+    get bounds() {
+      return mangoBounds;
+    },
     wayland: waylandCommands(env, exec),
     launch,
     typing: () => false,
-    // Ask X for the actual input focus. A window manager's active window
-    // can lag behind it, and the focused child may have no WM_CLASS.
-    keyboardTarget:
-      env.WAYLAND_DISPLAY || hypr
+    // Ask the compositor or X for the actual input focus so keystrokes never
+    // reach a window that took focus after approval.
+    keyboardTarget: mango
+      ? async (signal) => {
+          let client;
+          try {
+            client = await mangoJson(
+              ["get", "focusing-client"],
+              "the Mango window",
+              signal,
+            );
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason || error;
+            return null;
+          }
+          const id = client?.id;
+          const pid = client?.pid;
+          const appid = typeof client?.appid === "string" ? client.appid : "";
+          if (
+            !Number.isSafeInteger(id) ||
+            id <= 0 ||
+            !Number.isSafeInteger(pid) ||
+            pid <= 0 ||
+            pid === process.pid ||
+            appid.toLowerCase().includes("opensky")
+          )
+            return null;
+          return String(id);
+        }
+      : env.WAYLAND_DISPLAY || hypr
         ? undefined
         : async (signal) => {
             const id = (
@@ -162,14 +287,42 @@ function linux(env = process.env, exec = run) {
           },
     async release() {
       if (hypr) await dispatch("hl.dsp.focus({ last = true })");
+      else if (mango) await mangoJson(["dispatch", "focuslast"], "Mango focus");
     },
-    async cursor() {
+    async cursor(signal) {
+      if (mango) return mangoCursor(signal);
       const { x, y } = JSON.parse(await exec("hyprctl", ["-j", "cursorpos"]));
       if (!Number.isFinite(x) || !Number.isFinite(y))
         throw Error("Cannot read the Hyprland pointer.");
       return { x, y };
     },
-    async monitor() {
+    async monitor(signal) {
+      if (mango) {
+        const { monitors } = await mangoJson(
+          ["get", "all-monitors"],
+          "Mango monitors",
+          signal,
+        );
+        if (!Array.isArray(monitors) || !monitors.length)
+          throw Error("Cannot read Mango monitors.");
+        const active = monitors.find((m) => m.active) || monitors[0];
+        const { x, y, width, height, name } = active;
+        if (
+          typeof name !== "string" ||
+          !name ||
+          ![x, y, width, height].every(Number.isFinite) ||
+          !(width > 0 && height > 0)
+        )
+          throw Error("Cannot read Mango monitors.");
+        mangoBounds = {
+          name,
+          x,
+          y,
+          width: Math.round(width),
+          height: Math.round(height),
+        };
+        return mangoBounds;
+      }
       const monitors = JSON.parse(await exec("hyprctl", ["-j", "monitors"]));
       if (monitors.length !== 1)
         throw Error(
@@ -185,37 +338,152 @@ function linux(env = process.env, exec = run) {
         height: Math.round((rotated ? width : height) / scale),
       };
     },
-    async screenshot(output) {
-      return exec("grim", ["-o", output, "-t", "png", "-l", "1", "-"]);
+    async screenshot(output, signal) {
+      return exec(
+        "grim",
+        ["-o", output, "-t", "png", "-l", "1", "-"],
+        undefined,
+        signal,
+      );
     },
-    async move({ x, y }) {
+    async frame(output, signal) {
+      const scale = Math.min(1, 1440 / Math.max(output.width, output.height));
+      return exec(
+        "grim",
+        ["-o", output.name, "-s", String(scale), "-t", "jpeg", "-q", "78", "-"],
+        undefined,
+        signal,
+      );
+    },
+    async crop(output, rect, signal) {
+      const left = Math.min(
+        output.width - 1,
+        Math.max(0, Math.floor((output.width * rect.x) / 1000)),
+      );
+      const top = Math.min(
+        output.height - 1,
+        Math.max(0, Math.floor((output.height * rect.y) / 1000)),
+      );
+      const width = Math.max(
+        1,
+        Math.min(
+          output.width - left,
+          Math.floor((output.width * rect.w) / 1000),
+        ),
+      );
+      const height = Math.max(
+        1,
+        Math.min(
+          output.height - top,
+          Math.floor((output.height * rect.h) / 1000),
+        ),
+      );
+      const geometry =
+        output.x + left + "," + (output.y + top) + " " + width + "x" + height;
+      return exec(
+        "grim",
+        ["-g", geometry, "-t", "png", "-l", "1", "-"],
+        undefined,
+        signal,
+      );
+    },
+    async move({ x, y }, signal) {
       supported();
+      signal?.throwIfAborted();
       if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y))
         throw Error("Invalid pointer coordinates.");
+      const call = (file, args, sig) =>
+        sig ? exec(file, args, undefined, sig) : exec(file, args);
       if (hypr)
         return dispatch("hl.dsp.cursor.move({ x = " + x + ", y = " + y + " })");
-      await exec("xdotool", ["mousemove", String(x), String(y)]);
+      if (mango) {
+        const tool = pointerTool();
+        let gain = mangoGain ?? (tool === "wlrctl" ? 1 : 0.5);
+        let cur = await mangoCursor(signal);
+        for (let i = 0; i < 6; i++) {
+          signal?.throwIfAborted();
+          const dx = x - cur.x,
+            dy = y - cur.y;
+          if (Math.hypot(dx, dy) <= 1.5) return;
+          const sx = Math.round(dx * gain),
+            sy = Math.round(dy * gain);
+          const mx = sx || Math.sign(dx),
+            my = sy || Math.sign(dy);
+          if (tool === "wlrctl")
+            await call(
+              "wlrctl",
+              ["pointer", "move", String(mx), String(my)],
+              signal,
+            );
+          else
+            await call(
+              "ydotool",
+              ["mousemove", "--", String(mx), String(my)],
+              signal,
+            );
+          const next = await mangoCursor(signal);
+          const adx = next.x - cur.x,
+            ady = next.y - cur.y;
+          const sent = Math.hypot(mx, my),
+            moved = Math.hypot(adx, ady);
+          if (moved < 0.25) return;
+          if (
+            tool !== "wlrctl" &&
+            sent >= 4 &&
+            moved >= Math.max(4, sent * 0.25)
+          ) {
+            gain = Math.min(2, Math.max(0.1, sent / moved));
+            mangoGain = gain;
+          }
+          cur = next;
+        }
+        return;
+      }
+      await call("xdotool", ["mousemove", String(x), String(y)], signal);
     },
-    async click(_, button, count) {
+    async click(_, button, count, signal) {
       supported();
+      signal?.throwIfAborted();
+      const call = (file, args) =>
+        signal ? exec(file, args, undefined, signal) : exec(file, args);
       if (hypr) {
         for (let i = 0; i < count; i++)
-          await exec("wlrctl", ["pointer", "click", button]);
+          await call("wlrctl", ["pointer", "click", button]);
+      } else if (mango) {
+        if (pointerTool() === "wlrctl") {
+          for (let i = 0; i < count; i++)
+            await call("wlrctl", ["pointer", "click", button]);
+        } else {
+          const code =
+            button === "right" ? "0xC1" : button === "middle" ? "0xC2" : "0xC0";
+          await call(
+            "ydotool",
+            count > 1 ? ["click", "-r", String(count), code] : ["click", code],
+          );
+        }
       } else
-        await exec("xdotool", [
+        await call("xdotool", [
           "click",
           "--repeat",
           String(count),
           button === "right" ? "3" : "1",
         ]);
     },
-    async scroll(dy) {
+    async scroll(dy, signal) {
       supported();
+      signal?.throwIfAborted();
       if (!dy) return;
+      const call = (file, args) =>
+        signal ? exec(file, args, undefined, signal) : exec(file, args);
       const steps = scrollSteps(dy);
-      if (hypr) await exec("wlrctl", ["pointer", "scroll", String(steps), "0"]);
-      else
-        await exec("xdotool", [
+      if (hypr) await call("wlrctl", ["pointer", "scroll", String(steps), "0"]);
+      else if (mango) {
+        if (pointerTool() === "wlrctl")
+          await call("wlrctl", ["pointer", "scroll", String(steps), "0"]);
+        else
+          await call("ydotool", ["mousemove", "-w", "--", "0", String(-steps)]);
+      } else
+        await call("xdotool", [
           "click",
           "--repeat",
           String(Math.abs(steps)),
@@ -228,14 +496,17 @@ function linux(env = process.env, exec = run) {
       supported();
       signal?.throwIfAborted();
       const { mods, key } = chord(value);
-      if (hypr) {
+      if (hypr || mango) {
         const wtypeMods = mods.map((m) => (m === "super" ? "logo" : m));
-        await exec("wtype", [
+        const args = [
           ...wtypeMods.flatMap((m) => ["-M", m]),
           "-k",
           key,
           ...wtypeMods.reverse().flatMap((m) => ["-m", m]),
-        ]);
+        ];
+        await (signal
+          ? exec("wtype", args, undefined, signal)
+          : exec("wtype", args));
         return;
       }
       try {
@@ -255,7 +526,7 @@ function linux(env = process.env, exec = run) {
     },
     async type(text, signal) {
       supported();
-      if (hypr) await exec("wtype", ["-"], text, signal);
+      if (hypr || mango) await exec("wtype", ["-"], text, signal);
       else
         await exec(
           "xdotool",
@@ -265,5 +536,6 @@ function linux(env = process.env, exec = run) {
         );
     },
   };
+  return driver;
 }
 module.exports = { linux, chord };

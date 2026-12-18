@@ -1,13 +1,16 @@
 const { execFile } = require("node:child_process");
 const { focusData } = require("./map");
 
-// Optional system bindings (python3-dbus and python3-xlib). Use the AT-SPI
-// wire protocol directly so an object is identified by its unique bus owner
-// and path across calls. Never request the text, value, or title of a window.
+// Optional system bindings (python3-dbus and, on X11, python3-xlib). Use the
+// AT-SPI wire protocol directly so an object is identified by its unique bus
+// owner and path across calls. Never request the text, value, or title of a window.
 const helper = String.raw`
-import dbus, hashlib, json, os, re, sys, time
+import dbus, hashlib, json, os, re, socket, sys, time
 from collections import deque
-from Xlib import Xatom, display
+
+MANGO_SOCK = os.environ.get('MANGO_INSTANCE_SIGNATURE') or ''
+if not MANGO_SOCK:
+    from Xlib import Xatom, display
 
 ACCESSIBLE = 'org.a11y.atspi.Accessible'
 COMPONENT = 'org.a11y.atspi.Component'
@@ -34,7 +37,85 @@ def xproperty(win, name, kind):
     prop = win.get_property(x.intern_atom(name, only_if_exists=True), kind, 0, 1)
     return prop.value[0]
 
+def mango_query(cmd):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(0.15)
+    try:
+        s.connect(MANGO_SOCK)
+        s.sendall((cmd + '\n').encode())
+        chunks = []
+        total = 0
+        while total < 262144:
+            chunk = s.recv(8192)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        data = json.loads(b''.join(chunks).decode('utf-8'))
+        if isinstance(data, dict) and 'error' in data:
+            return None
+        return data
+    finally:
+        s.close()
+
+def mango_focused():
+    c = mango_query('get focusing-client')
+    if not isinstance(c, dict) or c.get('is_focused') is not True:
+        return None
+    cid, pid = c.get('id'), c.get('pid')
+    appid = c.get('appid') or ''
+    mon = c.get('monitor') or ''
+    if (not isinstance(cid, int) or cid <= 0 or not isinstance(pid, int)
+            or pid <= 1 or pid == os.getppid() or 'opensky' in appid.casefold()
+            or not mon):
+        return None
+    x0, y0, w, h = c.get('x'), c.get('y'), c.get('width'), c.get('height')
+    if not all(isinstance(v, (int, float)) for v in (x0, y0, w, h)) or w <= 0 or h <= 0:
+        return None
+    return (cid, pid, (int(round(x0)), int(round(y0)), int(round(w)), int(round(h))),
+            mon, bool(c.get('is_floating')))
+
+def mango_screen_box(mon):
+    data = mango_query('get all-monitors')
+    if not isinstance(data, dict):
+        return None
+    for m in data.get('monitors') or ():
+        if m.get('name') == mon:
+            mx, my, mw, mh = m.get('x'), m.get('y'), m.get('width'), m.get('height')
+            if all(isinstance(v, (int, float)) for v in (mx, my, mw, mh)) and mw > 0 and mh > 0:
+                return (int(round(mx)), int(round(my)), int(round(mw)), int(round(mh)))
+    return None
+
+def mango_coverers(cid, mon, self_floating):
+    data = mango_query('get all-clients')
+    if not isinstance(data, dict):
+        return None
+    boxes = []
+    for c in data.get('clients') or ():
+        if (c.get('id') == cid or c.get('monitor') != mon
+                or not c.get('is_visible') or c.get('is_minimized')):
+            continue
+        if c.get('is_overlay') or (not self_floating and c.get('is_floating')):
+            x0, y0, w, h = c.get('x'), c.get('y'), c.get('width'), c.get('height')
+            if all(isinstance(v, (int, float)) for v in (x0, y0, w, h)) and w > 0 and h > 0:
+                boxes.append((int(round(x0)), int(round(y0)), int(round(w)), int(round(h))))
+    return boxes
+
+def mango_offset(win_ext, client_box):
+    wx, wy, ww, wh = (int(v) for v in win_ext)
+    cx, cy, cw, ch = client_box
+    if ww <= 0 or wh <= 0:
+        return None
+    if abs(wx - cx) <= 32 and abs(wy - cy) <= 64 and abs(ww - cw) <= 64 and abs(wh - ch) <= 96:
+        return (0, 0, (wx, wy, ww, wh))
+    if wx == 0 and wy == 0 and abs(ww - cw) <= 32 and abs(wh - ch) <= 64:
+        return (cx, cy, (cx, cy, ww, wh))
+    return None
+
 def focused():
+    if MANGO_SOCK:
+        info = mango_focused()
+        return (info[0], info[1]) if info else None
     wid = xproperty(root, '_NET_ACTIVE_WINDOW', Xatom.WINDOW)
     win = x.create_resource_object('window', wid)
     pid = xproperty(win, '_NET_WM_PID', Xatom.CARDINAL)
@@ -50,6 +131,11 @@ def focused():
     return None
 
 def unobstructed(wid, cx, cy):
+    if MANGO_SOCK:
+        for bx, by, bw, bh in coverers:
+            if bx <= cx < bx + bw and by <= cy < by + bh:
+                return False
+        return True
     # Ask X which stacked window contains this point. Descend through
     # window-manager decorations without moving or sampling the pointer.
     top = root
@@ -100,8 +186,8 @@ def extents(obj):
 def hit(win, target):
     # Resolve the current hit independently. Never send a caller-provided
     # object path to D-Bus, and never use a coordinate click as a fallback.
-    cx = target['x'] + target['width'] // 2
-    cy = target['y'] + target['height'] // 2
+    cx = target['x'] + target['width'] // 2 - offset[0]
+    cy = target['y'] + target['height'] // 2 - offset[1]
     obj = win
     for _ in range(32):
         child = call(obj, 'GetAccessibleAtPoint', 'iiu', cx, cy, 0, interface=COMPONENT)
@@ -118,10 +204,13 @@ def describe(obj, role, bits, frame, wid):
     if role not in ROLES or bits & ENABLED != ENABLED:
         return None
     left, top, width, height = extents(obj)
+    left += offset[0]
+    top += offset[1]
     fx, fy, fw, fh = frame
-    if not (0 < width and 0 < height and max(0, fx) <= left and max(0, fy) <= top
-            and left + width <= min(screen.width_in_pixels, fx + fw)
-            and top + height <= min(screen.height_in_pixels, fy + fh)
+    sx, sy, sw, sh = screen_box
+    if not (0 < width and 0 < height and max(sx, fx) <= left and max(sy, fy) <= top
+            and left + width <= min(sx + sw, fx + fw)
+            and top + height <= min(sy + sh, fy + fh)
             and unobstructed(wid, left + width // 2, top + height // 2)):
         return None
     name = prop(obj, 'Name')
@@ -191,27 +280,50 @@ def keyboard(win):
             left, top, width, height = extents(obj)
             if width <= 0 or height <= 0:
                 return None
-            return dict(id=identity(obj), x=left, y=top, width=width, height=height)
+            return dict(id=identity(obj), x=left + offset[0], y=top + offset[1],
+                        width=width, height=height)
         # Never look inside a text box or a password field.
         if not bits & EDITABLE and call(obj, 'GetRole') != 40:
             pending.extend(children(obj))
     return None
 
 def main(request):
-    global x, root, screen, bus
-    x = display.Display()
-    screen = x.screen()
-    root = screen.root
-    owner = focused()
-    if not owner:
-        return None
+    global x, root, screen, screen_box, bus, offset, coverers
+    offset = (0, 0)
+    coverers = ()
+    mango_info = None
+    if MANGO_SOCK:
+        mango_info = mango_focused()
+        if not mango_info:
+            return None
+        owner = (mango_info[0], mango_info[1])
+        screen_box = mango_screen_box(mango_info[3])
+        coverers = mango_coverers(mango_info[0], mango_info[3], mango_info[4])
+        if not screen_box or coverers is None:
+            return None
+    else:
+        x = display.Display()
+        screen = x.screen()
+        root = screen.root
+        screen_box = (0, 0, screen.width_in_pixels, screen.height_in_pixels)
+        owner = focused()
+        if not owner:
+            return None
     address = dbus.SessionBus().call_blocking('org.a11y.Bus', '/org/a11y/bus',
               'org.a11y.Bus', 'GetAddress', '', (), timeout=0.15)
     bus = dbus.bus.BusConnection(address)
     win = active_window(owner[1])
     if not win:
         return None
-    token, frame = identity(owner, win), extents(win)
+    token, raw_frame = identity(owner, win), extents(win)
+    if MANGO_SOCK:
+        mapped = mango_offset(raw_frame, mango_info[2])
+        if not mapped:
+            return None
+        offset = (mapped[0], mapped[1])
+        frame = mapped[2]
+    else:
+        frame = raw_frame
     if request['op'] == 'snapshot':
         controls = snapshot(win, frame, owner[0])
         if state(win) & ACTIVE and focused() == owner:
@@ -248,14 +360,22 @@ function createAdapter({
     HOME,
     DBUS_SESSION_BUS_ADDRESS,
     XDG_RUNTIME_DIR,
+    MANGO_INSTANCE_SIGNATURE,
   } = env;
-  const supported =
+  const mango =
+    platform === "linux" &&
+    Boolean(MANGO_INSTANCE_SIGNATURE) &&
+    Boolean(DBUS_SESSION_BUS_ADDRESS) &&
+    !env.HYPRLAND_INSTANCE_SIGNATURE;
+  const x11 =
     platform === "linux" &&
     DISPLAY &&
     DBUS_SESSION_BUS_ADDRESS &&
     !env.WAYLAND_DISPLAY &&
     !env.HYPRLAND_INSTANCE_SIGNATURE &&
+    !MANGO_INSTANCE_SIGNATURE &&
     (!env.XDG_SESSION_TYPE || env.XDG_SESSION_TYPE === "x11");
+  const supported = mango || x11;
 
   async function run(request, signal) {
     if (!supported || signal?.aborted) return null;
@@ -271,6 +391,7 @@ function createAdapter({
               HOME,
               DBUS_SESSION_BUS_ADDRESS,
               XDG_RUNTIME_DIR,
+              ...(mango ? { MANGO_INSTANCE_SIGNATURE } : {}),
             },
             timeout: 1000,
             killSignal: "SIGKILL",

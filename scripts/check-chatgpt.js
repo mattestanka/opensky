@@ -14,6 +14,7 @@ delete process.env.OPENROUTER_API_KEY;
 delete process.env.GEMINI_API_KEY;
 // Disable the direct grim path too. This test must never share the real desktop.
 delete process.env.HYPRLAND_INSTANCE_SIGNATURE;
+delete process.env.MANGO_INSTANCE_SIGNATURE;
 process.on("uncaughtException", (e) => {
   console.error(e);
   process.exit(1);

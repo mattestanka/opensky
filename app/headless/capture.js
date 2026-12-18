@@ -211,6 +211,55 @@ function hyprland(exec, env) {
   };
 }
 
+function mango(exec, env) {
+  const driver = exec === run ? linux(env) : linux(env, exec);
+  return {
+    bounds: async () => {
+      const { x, y, width, height } = await driver.monitor();
+      return { x, y, width, height };
+    },
+    cursor: () => driver.cursor(),
+    focus: async () => {
+      const id = await driver.keyboardTarget();
+      return id ? windowId(id, /^[1-9]\d*$/) : null;
+    },
+    async frame(signal) {
+      const m = await driver.monitor(signal);
+      const scale = Math.min(1, 1440 / Math.max(m.width, m.height));
+      return jpeg(
+        await guard(exec, signal)("grim", [
+          "-o",
+          m.name,
+          "-s",
+          String(scale),
+          "-t",
+          "jpeg",
+          "-q",
+          "78",
+          "-",
+        ]),
+      );
+    },
+    async crop(arg, signal) {
+      const m = await driver.monitor(signal);
+      const r = region(arg, m.width, m.height);
+      const geometry =
+        m.x + r.x + "," + (m.y + r.y) + " " + r.width + "x" + r.height;
+      return png(
+        await guard(exec, signal)("grim", [
+          "-g",
+          geometry,
+          "-t",
+          "png",
+          "-l",
+          "1",
+          "-",
+        ]),
+      );
+    },
+  };
+}
+
 function quartz() {
   const ffi = require("koffi");
   const lib = ffi.load(
@@ -423,7 +472,9 @@ function createScreen({
   if (platform === "linux")
     return env.HYPRLAND_INSTANCE_SIGNATURE
       ? hyprland(exec, env)
-      : x11(exec, env);
+      : env.MANGO_INSTANCE_SIGNATURE
+        ? mango(exec, env)
+        : x11(exec, env);
   throw Error("Screen capture is not supported on " + platform + ".");
 }
 

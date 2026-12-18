@@ -23,7 +23,11 @@ module.exports = async ({
     join(root, "app.asar"),
     packager.projectDir,
     electronPlatformName === "linux"
-      ? ["assets/icon.png", "packaging/omarchy/opensky.lua"]
+      ? [
+          "assets/icon.png",
+          "packaging/omarchy/opensky.lua",
+          "packaging/mango/opensky.conf",
+        ]
       : [],
   );
   const extra = entries.find(

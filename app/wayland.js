@@ -23,8 +23,10 @@ function waylandCommands(env, exec) {
   if (
     niri === sway ||
     env.HYPRLAND_INSTANCE_SIGNATURE ||
+    env.MANGO_INSTANCE_SIGNATURE ||
     desktops.includes("gnome") ||
     desktops.includes("hyprland") ||
+    desktops.includes("mango") ||
     niri !== Boolean(env.NIRI_SOCKET) ||
     sway !== Boolean(env.SWAYSOCK)
   )

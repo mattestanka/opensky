@@ -262,3 +262,215 @@ test(
     assert.deepEqual(errors, []);
   },
 );
+
+test(
+  "Linux AT-SPI controls work on Mango over Unix socket with global/relative offsets and occlusion checks",
+  {
+    skip:
+      (!python || process.platform === "win32") && "Unix Python 3 unavailable",
+  },
+  async () => {
+    const fs = require("node:fs");
+    const net = require("node:net");
+    const os = require("node:os");
+    const path = require("node:path");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-mango-ctl-"));
+    const sock = path.join(dir, "mango.sock");
+    let mode = "global";
+    const server = net.createServer((conn) => {
+      let req = "";
+      conn.setEncoding("utf8");
+      conn.on("data", (chunk) => {
+        req += chunk;
+        if (!req.includes("\n")) return;
+        const cmd = req.trim();
+        const pid = process.pid + 1;
+        let reply = { error: "unknown" };
+        if (cmd === "get focusing-client") {
+          reply = {
+            id: 42,
+            pid: mode === "self-pid" ? process.pid : pid,
+            appid: mode === "self-app" ? "Opensky" : "demo-app",
+            monitor: "DP-1",
+            is_focused: mode !== "unfocused",
+            is_floating: false,
+            x: 1925,
+            y: 40,
+            width: 800,
+            height: 600,
+          };
+        } else if (cmd === "get all-monitors") {
+          reply = {
+            monitors: [
+              {
+                name: "DP-1",
+                active: true,
+                x: 1920,
+                y: 0,
+                width: 2560,
+                height: 1440,
+              },
+            ],
+          };
+        } else if (cmd === "get all-clients") {
+          reply = {
+            clients: [
+              {
+                id: 42,
+                monitor: "DP-1",
+                is_visible: true,
+                is_minimized: false,
+                is_floating: false,
+                is_overlay: false,
+                x: 1925,
+                y: 40,
+                width: 800,
+                height: 600,
+              },
+              ...(mode === "covered"
+                ? [
+                    {
+                      id: 99,
+                      monitor: "DP-1",
+                      is_visible: true,
+                      is_minimized: false,
+                      is_floating: true,
+                      is_overlay: false,
+                      x: 1930,
+                      y: 60,
+                      width: 150,
+                      height: 80,
+                    },
+                  ]
+                : []),
+            ],
+          };
+        }
+        conn.end(JSON.stringify(reply) + "\n");
+      });
+    });
+    await new Promise((resolve) => server.listen(sock, resolve));
+    const mockDbus = String.raw`
+import os, sys
+from types import SimpleNamespace as NS
+mode = os.environ['MODE']
+pid = os.getppid() + 1
+rel = mode == 'relative'
+ox, oy = (0, 0) if rel else (1925, 40)
+def ref(p): return (':1.9', p)
+def invoke(owner, path, interface, method, signature, args, timeout):
+    assert 0 < timeout < 1
+    if method == 'GetAddress': return 'fake'
+    if method == 'GetConnectionUnixProcessID': return pid
+    if method == 'GetChildren':
+        if owner == 'org.a11y.atspi.Registry': return [ref('/app')]
+        return list(map(ref, {'/app': ['/win'], '/win': ['/button']}.get(path, [])))
+    if method == 'GetState':
+        enabled = 1 << 8 | 1 << 24
+        visible = 1 << 30 | 1 << 25
+        focused = 1 << 12 if path == '/button' else 0
+        active = 1 << 1 if path == '/win' else 0
+        return [visible | enabled | active | focused, 0]
+    if method == 'GetRole':
+        return {'/win': 23, '/button': 43}[path]
+    if method == 'GetExtents':
+        if path == '/win':
+            if mode == 'mismatch':
+                return (500, 500, 300, 200)
+            return (ox, oy, 800, 600)
+        return (ox + 30, oy + 50, 80, 24)
+    if method == 'GetAccessibleAtPoint':
+        cx, cy = args[0], args[1]
+        if ox + 30 <= cx < ox + 110 and oy + 50 <= cy < oy + 74:
+            return ref('/button')
+        return ref('/org/a11y/atspi/null')
+    if method == 'Get':
+        if args[1] == 'NActions': return 1
+        return {'/app': 'Demo', '/button': 'Save'}.get(path, '')
+    if method == 'GetName':
+        return 'click'
+    if method == 'DoAction':
+        sys.stderr.write('invoke\n')
+        return True
+    raise AssertionError(method)
+bus = NS(call_blocking=invoke)
+sys.modules['dbus'] = NS(SessionBus=lambda: bus, bus=NS(BusConnection=lambda addr: bus))
+`;
+    const calls = [];
+    const exec = (file, args, options, done) => {
+      assert.equal(options.env.OPENSKY_CUSTOM_API_KEY, undefined);
+      assert.equal(options.env.MANGO_INSTANCE_SIGNATURE, sock);
+      const child = execFile(
+        python,
+        [...args.slice(0, -1), mockDbus + "\n" + args.at(-1)],
+        {
+          ...options,
+          timeout: 15_000,
+          env: {
+            PATH: process.env.PATH,
+            MANGO_INSTANCE_SIGNATURE: options.env.MANGO_INSTANCE_SIGNATURE,
+            MODE: mode,
+          },
+        },
+        (error, out, err) => {
+          for (const line of String(err).split(/\r?\n/).filter(Boolean))
+            calls.push(line);
+          done(error, out);
+        },
+      );
+      return child;
+    };
+    const driver = createAdapter({
+      platform,
+      env: {
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/fake",
+        WAYLAND_DISPLAY: "wayland-0",
+        MANGO_INSTANCE_SIGNATURE: sock,
+        OPENSKY_CUSTOM_API_KEY: "private",
+      },
+      exec,
+    });
+    try {
+      for (mode of ["global", "relative"]) {
+        const snap = await driver.snapshot();
+        assert.equal(snap.controls.length, 1, mode);
+        assert.deepEqual(
+          { ...snap.controls[0], id: "ok" },
+          {
+            id: "ok",
+            role: "button",
+            name: "Save",
+            x: 1955,
+            y: 90,
+            width: 80,
+            height: 24,
+          },
+          mode,
+        );
+        const target = { window: snap.window, control: snap.controls[0] };
+        assert.equal(await driver.matches(target), true, mode);
+        assert.equal(await driver.press(target), true, mode);
+        const focus = await driver.focus();
+        assert.deepEqual(focus.frame, {
+          x: 1925,
+          y: 40,
+          width: 800,
+          height: 600,
+        });
+        assert.deepEqual(
+          { ...focus.field, id: "ok" },
+          { id: "ok", x: 1955, y: 90, width: 80, height: 24 },
+        );
+      }
+      assert.deepEqual(calls, ["invoke", "invoke"]);
+      mode = "covered";
+      const covered = await driver.snapshot();
+      assert.deepEqual(covered.controls, []);
+      for (mode of ["self-app", "self-pid", "unfocused", "mismatch"])
+        assert.equal(await driver.snapshot(), null, mode);
+    } finally {
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

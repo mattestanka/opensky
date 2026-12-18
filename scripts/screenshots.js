@@ -18,6 +18,7 @@ for (const name of [
   "TRUSTEDROUTER_API_KEY",
   "GEMINI_API_KEY",
   "HYPRLAND_INSTANCE_SIGNATURE",
+  "MANGO_INSTANCE_SIGNATURE",
   "OPENSKY_MODEL",
 ])
   delete process.env[name];

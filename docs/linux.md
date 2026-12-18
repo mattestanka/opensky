@@ -1,6 +1,6 @@
 # Linux and Omarchy
 
-The 0.9.2 Linux x64 downloads support **X11** and **Omarchy with Hyprland** on one active display. You can also use the [GNOME desktop portal on Wayland](#gnome-on-wayland) or try a limited local mode on [niri and Sway](#niri-and-sway). Run it as your regular user.
+The 0.9.2 Linux x64 downloads support **X11**, **Omarchy with Hyprland** on one active display, and **Mango** (including multi-monitor setups). You can also use the [GNOME desktop portal on Wayland](#gnome-on-wayland) or try a limited local mode on [niri and Sway](#niri-and-sway). Run it as your regular user.
 
 ## 1. Install the desktop tools
 
@@ -65,6 +65,21 @@ Hyprland can intercept Ctrl + Space and Esc. Run `omarchy menu keybindings --pri
 | Super + Alt + Esc | `opensky --stop` | End the session and hide the bar. |
 
 If Opensky is outside your `PATH`, use the absolute path in both bindings. Try the stop shortcut before asking a model to control your desktop.
+
+## Mango on Wayland
+
+Opensky detects a Mango session automatically via `MANGO_INSTANCE_SIGNATURE` and talks directly to the Mango IPC socket for active-monitor bounds, pointer tracking, focused-window checks and focus handback. It works across multiple monitors by following the active monitor.
+
+Install `grim`, `wtype`, `xorg-xwayland` and either `wlrctl` (unprivileged, preferred) or `ydotool` (with `ydotoold` running) for pointer movement, clicks and scrolling. You can override the pointer tool with `OPENSKY_MANGO_POINTER=wlrctl` or `OPENSKY_MANGO_POINTER=ydotool`.
+
+```sh
+sudo pacman -S --needed grim wtype xorg-xwayland
+yay -S --needed wlrctl
+```
+
+Copy or source [packaging/mango/opensky.conf](../packaging/mango/opensky.conf) in `~/.config/mango/config.conf` so the Opensky bar floats without tiling, the overlay stays borderless and click-through, and shortcuts open or stop Opensky (`Super + Alt + Space` and `Super + Alt + Esc` by default).
+
+If `python3-dbus` and AT-SPI are active, Opensky also inspects controls locally on the focused Mango window for `point to`, `show numbers`, direct button clicks and keyboard focus guards without sending screenshots.
 
 ## GNOME on Wayland
 

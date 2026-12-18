@@ -148,6 +148,91 @@ test("Hyprland reuses the driver geometry and scales grim output", async () => {
   ]);
 });
 
+test("Mango capture uses mmsg active monitor and grim", async () => {
+  const { calls, exec } = fake((file, args) => {
+    if (file === "mmsg" && args[1] === "all-monitors")
+      return Buffer.from(
+        JSON.stringify({
+          monitors: [
+            {
+              name: "DP-1",
+              active: false,
+              x: 1920,
+              y: 0,
+              width: 2560,
+              height: 1440,
+            },
+            {
+              name: "DP-2",
+              active: true,
+              x: 0,
+              y: 323,
+              width: 1920,
+              height: 1080,
+            },
+          ],
+        }),
+      );
+    if (file === "mmsg" && args[1] === "cursorpos")
+      return Buffer.from('{"x":400,"y":700,"monitor":"DP-2"}');
+    if (file === "mmsg" && args[1] === "focusing-client")
+      return Buffer.from('{"id":11,"pid":50643}');
+    return image;
+  });
+  const screen = createScreen({
+    platform: "linux",
+    env: {
+      MANGO_INSTANCE_SIGNATURE: "/run/user/1000/mango.sock",
+      WAYLAND_DISPLAY: "wayland-0",
+    },
+    exec,
+  });
+  assert.deepEqual(await screen.bounds(), {
+    x: 0,
+    y: 323,
+    width: 1920,
+    height: 1080,
+  });
+  assert.deepEqual(await screen.cursor(), { x: 400, y: 700 });
+  assert.equal(await screen.focus(), "11");
+  assert.equal(await screen.frame(), "data:image/jpeg;base64," + b64);
+  assert.deepEqual(calls.at(-1), [
+    "grim",
+    "-o",
+    "DP-2",
+    "-s",
+    "0.75",
+    "-t",
+    "jpeg",
+    "-q",
+    "78",
+    "-",
+  ]);
+  assert.equal(
+    await screen.crop({ x: 500, y: 0, w: 500, h: 500 }),
+    "data:image/png;base64," + b64,
+  );
+  assert.deepEqual(calls.at(-1), [
+    "grim",
+    "-g",
+    "960,323 960x540",
+    "-t",
+    "png",
+    "-l",
+    "1",
+    "-",
+  ]);
+  const empty = createScreen({
+    platform: "linux",
+    env: {
+      MANGO_INSTANCE_SIGNATURE: "/run/user/1000/mango.sock",
+      WAYLAND_DISPLAY: "wayland-0",
+    },
+    exec: fake(() => Buffer.from('{"error":"no focused client"}')).exec,
+  });
+  assert.equal(await empty.focus(), null);
+});
+
 function pngHeader(width, height) {
   const b = Buffer.alloc(24);
   b.writeUInt32BE(width, 16);

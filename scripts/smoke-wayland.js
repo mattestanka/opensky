@@ -24,6 +24,7 @@ Object.assign(process.env, {
 });
 delete process.env.SWAYSOCK;
 delete process.env.HYPRLAND_INSTANCE_SIGNATURE;
+delete process.env.MANGO_INSTANCE_SIGNATURE;
 if (scenario === "no-display") delete process.env.WAYLAND_DISPLAY;
 else process.env.WAYLAND_DISPLAY = "synthetic";
 if (scenario === "stale-hyprland")
