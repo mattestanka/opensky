@@ -223,12 +223,16 @@ class Subscription {
     if (!(await this.server.account()))
       throw Error("Sign in with ChatGPT in Opensky Settings.");
     const { data } = await this.server.request("model/list");
-    const models = require("./providers").codexModels(data);
+    const models = (this.models = require("./providers").codexModels(data));
     const model = this.model
       ? models.find((m) => m.id === this.model)
       : models[0];
     if (!model)
       throw Error("Select an available ChatGPT vision model in Settings.");
+    await this._openThread(model);
+  }
+  async _openThread(model) {
+    this.model = model.id;
     this.hasAudio = model.audio;
     // Recheck the live account catalog before requesting higher usage.
     this.tier = model.tiers.find((t) => t.id === this.speed)?.id;
@@ -256,6 +260,19 @@ class Subscription {
       ],
     });
     this.threadId = thread.id;
+    return model.id;
+  }
+  async switchModel(modelId) {
+    await this.ready;
+    if (this.closed) throw Error("Session closed.");
+    let models = this.models;
+    if (!models?.length) {
+      const { data } = await this.server.request("model/list");
+      models = this.models = require("./providers").codexModels(data);
+    }
+    const chosen = models.find((m) => m.id === modelId);
+    if (!chosen) throw Error(`Model "${modelId}" is not available.`);
+    return this._openThread(chosen);
   }
   async voiceReady() {
     await this.ready;

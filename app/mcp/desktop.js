@@ -1,6 +1,8 @@
 // Unified Mango-native Raw Computer Use engine + warm persistent AI-to-AI Opensky worker.
 const { execFile, spawn } = require("node:child_process");
+const fsSync = require("node:fs");
 const fs = require("node:fs/promises");
+const os = require("node:os");
 const path = require("node:path");
 const { setTimeout: sleep } = require("node:timers/promises");
 const { linux } = require("../linux");
@@ -26,6 +28,20 @@ const RISKY_EFFECTS = new Set([
   "move",
   "agree",
 ]);
+
+function readConfiguredChatgptModel(env = process.env) {
+  try {
+    const base = env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
+    const raw = fsSync.readFileSync(
+      path.join(base, "Opensky", "preferences.json"),
+      "utf8",
+    );
+    const model = JSON.parse(raw)?.models?.chatgpt;
+    return typeof model === "string" && model.trim() ? model.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function runCmd(
   file,
@@ -1215,7 +1231,11 @@ function createDesktopTools({
       );
       const dataUrl = `data:${shot._image.mimeType};base64,${shot._image.data}`;
       const providerId = args.provider || "chatgpt";
-      const model = args.model || undefined;
+      const model =
+        args.model ||
+        (providerId === "chatgpt"
+          ? readConfiguredChatgptModel(env)
+          : undefined);
       const { _image, ...shotMeta } = shot;
 
       if (providerId === "chatgpt" && pool) {
@@ -1343,7 +1363,11 @@ function createDesktopTools({
       }
 
       const providerId = args.provider || "chatgpt";
-      const model = args.model || undefined;
+      const model =
+        args.model ||
+        (providerId === "chatgpt"
+          ? readConfiguredChatgptModel(env)
+          : undefined);
       const maxRounds = Math.max(
         1,
         Math.min(20, Number(args.max_rounds ?? 12)),

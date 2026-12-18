@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const {
+  parseModelSwitch,
   parseOpenApp,
   parseOpenUrl,
   parseMangoQuick,
@@ -12,6 +13,34 @@ const {
   splitExec,
   openMangoApp,
 } = require("../app/mango-apps");
+
+test("parseModelSwitch parses EN/IT model switches and queries", () => {
+  assert.deepEqual(parseModelSwitch("usa astra"), {
+    action: "set",
+    model: "gpt-6.3-astra",
+  });
+  assert.deepEqual(parseModelSwitch("use astra 6.2"), {
+    action: "set",
+    model: "gpt-6.2-astra",
+  });
+  assert.deepEqual(parseModelSwitch("passa a sol"), {
+    action: "set",
+    model: "gpt-6.2-sol",
+  });
+  assert.deepEqual(parseModelSwitch("switch to terra"), {
+    action: "set",
+    model: "gpt-6.1-terra",
+  });
+  assert.deepEqual(parseModelSwitch("usa gpt-6-luna"), {
+    action: "set",
+    model: "gpt-6-luna",
+  });
+  assert.deepEqual(parseModelSwitch("che modello stai usando?"), {
+    action: "query",
+  });
+  assert.deepEqual(parseModelSwitch("which model"), { action: "query" });
+  assert.equal(parseModelSwitch("apri FreeCAD"), null);
+});
 
 test("parseOpenUrl handles Italian and English sites, explicit domains and searches", () => {
   assert.deepEqual(parseOpenUrl("Apri Wikipedia nel browser", "it"), {

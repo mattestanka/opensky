@@ -108,7 +108,7 @@ const { platformAccess } = require("./controls/platform");
 const { pointTarget } = require("./controls/map");
 const { closeLabelWorker, readLabel } = require("./pointing");
 const { createHudHost, signalStopAll } = require("./mcp/hud");
-const { openMangoApp } = require("./mango-apps");
+const { openMangoApp, parseModelSwitch } = require("./mango-apps");
 const { isWorkflow, managesWorkflows, workflow } = require("./workflows");
 const {
   approve,
@@ -1840,6 +1840,28 @@ let chosen = "";
 function configured() {
   return Boolean(config.provider || availableKey(config, providerEnv));
 }
+async function handleModelSwitch(input) {
+  if (provider() !== "chatgpt") return null;
+  const req = parseModelSwitch(input);
+  if (!req) return null;
+  const current =
+    chosen || modelSettings(config, providerEnv).chatgpt || "gpt-6.2-sol";
+  if (req.action === "query") return `Model: ${current}`;
+  const next = {
+    ...config,
+    models: { ...config.models, chatgpt: req.model },
+  };
+  if (live?.switchModel) {
+    const active = await live.switchModel(req.model);
+    write({ ...next, models: { ...next.models, chatgpt: active } });
+    refreshSettings();
+    return `Model: ${active}`;
+  }
+  write(next);
+  chosen = req.model;
+  refreshSettings();
+  return `Model: ${req.model}`;
+}
 function connect() {
   if (waylandOnly) throw Error(tr(localOnlyMessage));
   if (!configured())
@@ -1918,14 +1940,17 @@ function connect() {
     observe: (frame, share = true) =>
       guard.observe(frame, share && config.shareControls === true),
     point: (text) => guard.point(text, config.language),
-    openApp: driver.mango
-      ? (text) =>
-          openMangoApp(text, {
-            driver,
-            language: languageCode(config.language),
-            signal: guard.signal,
-          })
-      : undefined,
+    openApp: async (text) => {
+      const switched = await handleModelSwitch(text);
+      if (switched) return switched;
+      if (driver.mango)
+        return openMangoApp(text, {
+          driver,
+          language: languageCode(config.language),
+          signal: guard.signal,
+        });
+      return null;
+    },
     partial: (text) => ui("partial", text),
     numbers: (text) => {
       const command = numberCommand(text, numbers.active, config.language);
@@ -2341,6 +2366,11 @@ async function run(input) {
         finish(result || done, note ? "note" : "done");
       }
     } else {
+      const switched = await handleModelSwitch(input);
+      if (switched) {
+        if (token === epoch) finish(switched);
+        return;
+      }
       if (driver.mango) {
         const opened = await openMangoApp(input, {
           driver,

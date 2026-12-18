@@ -65,6 +65,45 @@ function norm(value) {
     .replace(/[^a-z0-9]+/g, "");
 }
 
+function parseModelSwitch(input) {
+  const clean = stripPolite(input);
+  if (!clean || clean.length > 80) return null;
+  const low = clean.toLowerCase();
+  if (
+    /^(?:che\s+modello(?:\s+stai\s+usando|\s+usi|\s+è)?|quale\s+modello(?:\s+stai\s+usando|\s+usi)?|modello\s+attuale|which\s+model|what\s+model|current\s+model|model)$/.test(
+      low,
+    )
+  )
+    return { action: "query" };
+
+  const m =
+    /^(?:(?:usa|use|utilizza|imposta|metti|scegli|passa\s+ad?|cambia(?:\s+modello)?(?:\s+(?:a|ad|in|su))?|switch(?:\s+model)?\s+to|set\s+model(?:\s+to)?|modello|model)\s+(?:il\s+modello\s+|the\s+model\s+)?)(.+)$/.exec(
+      low,
+    );
+  if (!m) return null;
+  const raw = m[1].trim().replace(/\s+/g, " ");
+  if (/^gpt-[0-9.]+-[a-z0-9-]+$/.test(raw))
+    return { action: "set", model: raw };
+  const k = raw.replace(/[^a-z0-9.]+/g, " ").trim();
+  if (/(?:^|\s)6\.3\s*astra|astra\s*6\.3|^astra$/.test(k))
+    return { action: "set", model: "gpt-6.3-astra" };
+  if (/6\.2\s*astra|astra\s*6\.2/.test(k))
+    return { action: "set", model: "gpt-6.2-astra" };
+  if (/(?:^|\s)6\s*astra|astra\s*6$/.test(k))
+    return { action: "set", model: "gpt-6-astra" };
+  if (/(?:^|\s)6\.2\s*sol|sol\s*6\.2|^sol$/.test(k))
+    return { action: "set", model: "gpt-6.2-sol" };
+  if (/6\.1\s*sol|sol\s*6\.1/.test(k))
+    return { action: "set", model: "gpt-6.1-sol" };
+  if (/(?:^|\s)6\s*sol|sol\s*6$/.test(k))
+    return { action: "set", model: "gpt-6-sol" };
+  if (/terra/.test(k)) return { action: "set", model: "gpt-6.1-terra" };
+  if (/5\.6\s*luna|luna\s*5\.6/.test(k))
+    return { action: "set", model: "gpt-5.6-luna" };
+  if (/luna/.test(k)) return { action: "set", model: "gpt-6-luna" };
+  return null;
+}
+
 function parseOpenUrl(input, language) {
   const clean = stripPolite(input);
   if (!clean || clean.length > 160) return null;
@@ -482,6 +521,7 @@ async function openMangoApp(
 }
 
 module.exports = {
+  parseModelSwitch,
   parseOpenApp,
   parseOpenUrl,
   parseMangoQuick,
