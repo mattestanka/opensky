@@ -405,13 +405,18 @@ function linux(
               "Mango focus",
               signal,
             );
-            return;
+            return true;
           }
+          // Empty workspace on active monitor: never call focuslast, because
+          // Mango's focuslast jumps back to the previous workspace/monitor.
+          mangoFront = null;
+          return false;
         }
       } catch (error) {
         if (signal?.aborted) throw signal.reason || error;
       }
       await mangoJson(["dispatch", "focuslast"], "Mango focus", signal);
+      return true;
     },
     async workspace(signal) {
       if (!mango) return null;
@@ -932,7 +937,7 @@ function linux(
         if (/^[\x09\x0a\x20-\x7e]+$/.test(text)) {
           await exec(
             "ydotool",
-            ["type", "-d", "2", "-H", "2", "-f", "-"],
+            ["type", "-d", "4", "-H", "4", "-f", "-"],
             text,
             signal,
           );

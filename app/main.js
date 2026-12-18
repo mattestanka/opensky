@@ -1092,7 +1092,8 @@ async function release() {
   }
   handedBack = performance.now();
   if (driver.hypr || driver.mango) {
-    await driver.release();
+    const focusedOther = await driver.release();
+    if (driver.mango && focusedOther === false) bar.blur();
     return;
   }
   if (linux) {
@@ -1587,8 +1588,14 @@ async function execute(steps, localOnly, resolveStep) {
       (a === "type" || a === "press") && !mangoUnattended
         ? await keyboardTarget(signal, check)
         : null;
-    if (mangoUnattended && (a === "type" || a === "press") && bar?.isFocused())
-      await driver.release().catch(() => {});
+    if (
+      mangoUnattended &&
+      (a === "type" || a === "press") &&
+      bar?.isFocused()
+    ) {
+      const focusedOther = await driver.release().catch(() => null);
+      if (focusedOther === false) bar.blur();
+    }
     const checkKeys = async () => {
       const changed = "Paused · The target changed. Ask again.";
       if (

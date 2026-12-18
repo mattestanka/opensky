@@ -110,12 +110,16 @@ function parseOpenUrl(input, language) {
   const isItalian =
     language === "it" || /^(?:apri|aprimi|vai|cerca|cercami)/i.test(clean);
 
-  // Search patterns: "cerca <q> su wikipedia" / "cerca su wikipedia <q>" / "search <q> on google"
+  // Search patterns: "cerca <q> su wikipedia" / "cerca su wikipedia <q>" /
+  // "apri youtube e cerca <q>" / "search <q> on google" / "open youtube and search <q>"
   let m =
     /^(?:cerca|cercami)\s+(.+?)\s+su\s+(google|wikipedia|youtube|github|amazon)$/i.exec(
       clean,
     ) ||
     /^(?:cerca|cercami)\s+su\s+(google|wikipedia|youtube|github|amazon)\s+(.+)$/i.exec(
+      clean,
+    ) ||
+    /^(?:apri|vai\s+su)\s+(google|wikipedia|youtube|github|amazon)\s+e\s+(?:cerca|cercami)\s+(.+)$/i.exec(
       clean,
     );
   if (m) {
@@ -134,6 +138,9 @@ function parseOpenUrl(input, language) {
       clean,
     ) ||
     /^search\s+(google|wikipedia|youtube|github|amazon)\s+for\s+(.+)$/i.exec(
+      clean,
+    ) ||
+    /^(?:open|go\s+to)\s+(google|wikipedia|youtube|github|amazon)\s+and\s+search(?:\s+for)?\s+(.+)$/i.exec(
       clean,
     );
   if (m) {

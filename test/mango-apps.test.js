@@ -63,6 +63,14 @@ test("parseOpenUrl handles Italian and English sites, explicit domains and searc
     url: "https://www.youtube.com/results?search_query=jazz",
     label: "youtube: jazz",
   });
+  assert.deepEqual(parseOpenUrl("apri youtube e cerca CboysTV", "it"), {
+    url: "https://www.youtube.com/results?search_query=CboysTV",
+    label: "youtube: CboysTV",
+  });
+  assert.deepEqual(parseOpenUrl("open youtube and search CboysTV", "en"), {
+    url: "https://www.youtube.com/results?search_query=CboysTV",
+    label: "youtube: CboysTV",
+  });
   assert.deepEqual(parseOpenUrl("search rust async on google", "en"), {
     url: "https://www.google.com/search?q=rust%20async",
     label: "google: rust async",
