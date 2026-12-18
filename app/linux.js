@@ -298,28 +298,14 @@ function linux(
     },
     async monitor(signal) {
       if (mango) {
-        const { monitors } = await mangoJson(
-          ["get", "all-monitors"],
-          "Mango monitors",
-          signal,
-        );
-        if (!Array.isArray(monitors) || !monitors.length)
-          throw Error("Cannot read Mango monitors.");
-        const active = monitors.find((m) => m.active) || monitors[0];
-        const { x, y, width, height, name } = active;
-        if (
-          typeof name !== "string" ||
-          !name ||
-          ![x, y, width, height].every(Number.isFinite) ||
-          !(width > 0 && height > 0)
-        )
-          throw Error("Cannot read Mango monitors.");
+        const list = await driver.monitors(signal);
+        const active = list.find((m) => m.active) || list[0];
         mangoBounds = {
-          name,
-          x,
-          y,
-          width: Math.round(width),
-          height: Math.round(height),
+          name: active.name,
+          x: active.x,
+          y: active.y,
+          width: active.width,
+          height: active.height,
         };
         return mangoBounds;
       }
@@ -337,6 +323,132 @@ function linux(
         width: Math.round((rotated ? height : width) / scale),
         height: Math.round((rotated ? width : height) / scale),
       };
+    },
+    async monitors(signal) {
+      if (!mango) {
+        const single = await driver.monitor(signal);
+        return [{ ...single, active: true, scale: 1 }];
+      }
+      const { monitors } = await mangoJson(
+        ["get", "all-monitors"],
+        "Mango monitors",
+        signal,
+      );
+      if (!Array.isArray(monitors) || !monitors.length)
+        throw Error("Cannot read Mango monitors.");
+      return monitors.map((m) => {
+        const { x, y, width, height, name, active, scale } = m;
+        if (
+          typeof name !== "string" ||
+          !name ||
+          ![x, y, width, height].every(Number.isFinite) ||
+          !(width > 0 && height > 0)
+        )
+          throw Error("Cannot read Mango monitors.");
+        return {
+          name,
+          active: Boolean(active),
+          x,
+          y,
+          width: Math.round(width),
+          height: Math.round(height),
+          scale: Number.isFinite(scale) && scale > 0 ? scale : 1,
+        };
+      });
+    },
+    async windows(signal) {
+      if (!mango) throw Error("Window listing requires Mango.");
+      const { clients } = await mangoJson(
+        ["get", "all-clients"],
+        "Mango windows",
+        signal,
+      );
+      return Array.isArray(clients) ? clients : [];
+    },
+    async focusedWindow(signal) {
+      if (!mango) return null;
+      try {
+        return await mangoJson(
+          ["get", "focusing-client"],
+          "the Mango window",
+          signal,
+        );
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason || error;
+        return null;
+      }
+    },
+    async windowAction(action, id, args = [], signal) {
+      if (!mango) throw Error("Window actions require Mango.");
+      const safeInt = (v) => {
+        const n = Number(v);
+        if (!Number.isSafeInteger(n)) throw Error("Invalid window parameter.");
+        return String(n);
+      };
+      const target = id != null ? ["client," + safeInt(id)] : [];
+      switch (action) {
+        case "focus":
+          if (id == null) throw Error("focus requires a window id.");
+          return mangoJson(
+            ["dispatch", "focusid," + safeInt(id)],
+            "Mango focus",
+            signal,
+          );
+        case "focus_last":
+          return mangoJson(["dispatch", "focuslast"], "Mango focus", signal);
+        case "move":
+          return mangoJson(
+            [
+              "dispatch",
+              `movewin,${safeInt(args[0])},${safeInt(args[1])}`,
+              ...target,
+            ],
+            "Mango window move",
+            signal,
+          );
+        case "resize":
+          return mangoJson(
+            [
+              "dispatch",
+              `resizewin,${safeInt(args[0])},${safeInt(args[1])}`,
+              ...target,
+            ],
+            "Mango window resize",
+            signal,
+          );
+        case "toggle_floating":
+          return mangoJson(
+            ["dispatch", "togglefloating", ...target],
+            "Mango window",
+            signal,
+          );
+        case "toggle_fullscreen":
+          return mangoJson(
+            ["dispatch", "togglefullscreen", ...target],
+            "Mango window",
+            signal,
+          );
+        case "toggle_maximize":
+          return mangoJson(
+            ["dispatch", "togglemaximizescreen", ...target],
+            "Mango window",
+            signal,
+          );
+        case "center":
+          return mangoJson(
+            ["dispatch", "centerwin", ...target],
+            "Mango window",
+            signal,
+          );
+        case "close":
+          return mangoJson(
+            ["dispatch", "killclient", ...target],
+            "Mango window",
+            signal,
+          );
+        default:
+          throw Error("Unsupported window action: " + action);
+      }
     },
     async screenshot(output, signal) {
       return exec(
@@ -469,28 +581,99 @@ function linux(
           button === "right" ? "3" : "1",
         ]);
     },
-    async scroll(dy, signal) {
+    async scroll(dy, signal, dx = 0) {
       supported();
       signal?.throwIfAborted();
-      if (!dy) return;
+      if (!dy && !dx) return;
       const call = (file, args) =>
         signal ? exec(file, args, undefined, signal) : exec(file, args);
-      const steps = scrollSteps(dy);
-      if (hypr) await call("wlrctl", ["pointer", "scroll", String(steps), "0"]);
+      const stepsY = dy ? scrollSteps(dy) : 0;
+      const stepsX = dx ? scrollSteps(dx) : 0;
+      if (hypr)
+        await call("wlrctl", [
+          "pointer",
+          "scroll",
+          String(stepsY),
+          String(stepsX),
+        ]);
       else if (mango) {
         if (pointerTool() === "wlrctl")
-          await call("wlrctl", ["pointer", "scroll", String(steps), "0"]);
+          await call("wlrctl", [
+            "pointer",
+            "scroll",
+            String(stepsY),
+            String(stepsX),
+          ]);
         else
-          await call("ydotool", ["mousemove", "-w", "--", "0", String(-steps)]);
-      } else
+          await call("ydotool", [
+            "mousemove",
+            "-w",
+            "--",
+            String(stepsX),
+            String(-stepsY),
+          ]);
+      } else if (stepsY)
         await call("xdotool", [
           "click",
           "--repeat",
-          String(Math.abs(steps)),
+          String(Math.abs(stepsY)),
           "--delay",
           "12",
           dy > 0 ? "5" : "4",
         ]);
+    },
+    async drag(from, to, { button = "left", steps = 10 } = {}, signal) {
+      supported();
+      signal?.throwIfAborted();
+      if (
+        !Number.isSafeInteger(from?.x) ||
+        !Number.isSafeInteger(from?.y) ||
+        !Number.isSafeInteger(to?.x) ||
+        !Number.isSafeInteger(to?.y)
+      )
+        throw Error("Invalid drag coordinates.");
+      if (mango) {
+        if (!has("ydotool")) throw Error("Dragging on Mango requires ydotool.");
+        const down =
+          button === "right" ? "0x41" : button === "middle" ? "0x42" : "0x40";
+        const up =
+          button === "right" ? "0x81" : button === "middle" ? "0x82" : "0x80";
+        await driver.move(from, signal);
+        await exec("ydotool", ["click", down], undefined, signal);
+        try {
+          const count = Math.max(1, Math.min(40, Math.round(steps)));
+          for (let i = 1; i <= count; i++) {
+            signal?.throwIfAborted();
+            await driver.move(
+              {
+                x: Math.round(from.x + ((to.x - from.x) * i) / count),
+                y: Math.round(from.y + ((to.y - from.y) * i) / count),
+              },
+              signal,
+            );
+          }
+        } finally {
+          await exec("ydotool", ["click", up]);
+        }
+        return;
+      }
+      if (!hypr) {
+        const btn = button === "right" ? "3" : button === "middle" ? "2" : "1";
+        await exec("xdotool", [
+          "mousemove",
+          String(from.x),
+          String(from.y),
+          "mousedown",
+          btn,
+          "mousemove",
+          String(to.x),
+          String(to.y),
+          "mouseup",
+          btn,
+        ]);
+        return;
+      }
+      throw Error("Dragging is not supported on this backend.");
     },
     async press(value, signal) {
       supported();
@@ -538,4 +721,4 @@ function linux(
   };
   return driver;
 }
-module.exports = { linux, chord };
+module.exports = { linux, chord, mangoSocket };

@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node scripts/start.js",
     "cli": "node bin/opensky-cli.js",
+    "mcp": "node bin/opensky-mcp.js",
     "test": "node --test",
     "pack": "npm run servers && electron-builder --dir --config.appId=app.opensky.desktop.dev --config.mac.extendInfo.CFBundleDisplayName=\"Opensky Dev\"",
     "dist": "npm run servers && electron-builder",

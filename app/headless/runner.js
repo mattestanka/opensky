@@ -51,15 +51,19 @@ function createRunner({
 
   // Same policy as alignWindowsPointer, without Electron's DIP conversion:
   // the headless screen already reports the space SetCursorPos uses.
+  // Mango reports sub-pixel pointer positions from libinput, so allow <= 2.5px.
+  const samePoint = (a, b) =>
+    driver.mango
+      ? Math.hypot(a.x - b.x, a.y - b.y) <= 2.5
+      : a.x === b.x && a.y === b.y;
   async function align(target, current, { send, read }) {
-    const atTarget = (p) => p.x === target.x && p.y === target.y;
-    if (atTarget(current)) return;
+    if (samePoint(current, target)) return;
     await send("move", target);
     const observed = await read();
-    if (atTarget(observed)) return;
+    if (samePoint(observed, target)) return;
     if (!movedDuringAction(mode, target, observed)) {
       await send("move", target);
-      if (atTarget(await read())) return;
+      if (samePoint(await read(), target)) return;
     }
     throw Error("Paused · The pointer moved off target");
   }
@@ -80,7 +84,7 @@ function createRunner({
       const exact =
         (method === "click" && exactClick) ||
         (method === "scroll" && step.x != null);
-      if (exact && (current.x !== last.x || current.y !== last.y))
+      if (exact && !samePoint(current, last))
         throw Error("Paused · The pointer moved off target");
       cancelled();
       if (
