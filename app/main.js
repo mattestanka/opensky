@@ -108,6 +108,7 @@ const { platformAccess } = require("./controls/platform");
 const { pointTarget } = require("./controls/map");
 const { closeLabelWorker, readLabel } = require("./pointing");
 const { createHudHost, signalStopAll } = require("./mcp/hud");
+const { openMangoApp } = require("./mango-apps");
 const { isWorkflow, managesWorkflows, workflow } = require("./workflows");
 const {
   approve,
@@ -1859,7 +1860,12 @@ function connect() {
     audioEnabled: !!config.routerAudio,
     localVoice: mode === "chatgpt" && !!config.localVoice,
     language: languageCode(config.language),
-    preferences: [languageInstructions(config.language), config.preferences]
+    preferences: [
+      languageInstructions(config.language),
+      driver.mango &&
+        "On Linux Mango Wayland: NEVER press bare meta or super alone (it is unsupported). To open the app launcher/search, press meta+space.",
+      config.preferences,
+    ]
       .filter(Boolean)
       .join("\n"),
     cancel,
@@ -1872,6 +1878,9 @@ function connect() {
     observe: (frame, share = true) =>
       guard.observe(frame, share && config.shareControls === true),
     point: (text) => guard.point(text, config.language),
+    openApp: driver.mango
+      ? (text) => openMangoApp(text, { driver, signal: guard.signal })
+      : undefined,
     partial: (text) => ui("partial", text),
     numbers: (text) => {
       const command = numberCommand(text, numbers.active, config.language);
@@ -2287,7 +2296,17 @@ async function run(input) {
         finish(result || done, note ? "note" : "done");
       }
     } else {
-      if (driver.mango) await driver.monitor().catch(() => {});
+      if (driver.mango) {
+        const opened = await openMangoApp(input, {
+          driver,
+          signal: guard.signal,
+        });
+        if (opened) {
+          if (token === epoch) finish(tr(opened));
+          return;
+        }
+        await driver.monitor().catch(() => {});
+      }
       if (target) {
         arm();
         status(tr("Looking at your screen"));

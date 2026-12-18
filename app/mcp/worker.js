@@ -360,10 +360,36 @@ class WorkerPool {
               });
               return;
             }
+            let validated;
+            try {
+              validated = validate(steps);
+            } catch (err) {
+              if (
+                !state.repaired &&
+                /^Unsupported (?:shortcut|app)$/.test(err.message)
+              ) {
+                state.repaired = true;
+                server.send({
+                  id,
+                  result: {
+                    success: false,
+                    contentItems: [
+                      {
+                        type: "inputText",
+                        text: `No actions ran: ${err.message}. Use only supported actions and shortcuts (never bare meta/super — e.g. meta+space to open search).`,
+                      },
+                    ],
+                  },
+                });
+                return;
+              }
+              if (!settled) handler.fail(err.message);
+              return;
+            }
             state.pending = true;
             let actionResult;
             try {
-              actionResult = await act(validate(steps), false);
+              actionResult = await act(validated, false);
             } catch (err) {
               if (!settled) handler.fail(err.message);
               return;

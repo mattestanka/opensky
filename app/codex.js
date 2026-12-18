@@ -315,6 +315,11 @@ class Subscription {
         if (!this.closed && g === this.generation) this.done("Marked");
         return;
       }
+      if (this.openApp) {
+        const opened = await this.openApp(text);
+        if (this.closed || g !== this.generation) return;
+        if (opened) return this.done(opened);
+      }
       if (this.closed || g !== this.generation) return;
       audio = null;
     }
@@ -389,10 +394,35 @@ class Subscription {
         });
         return;
       }
+      let validated;
+      try {
+        validated = validate(steps);
+      } catch (e) {
+        if (
+          !active.repaired &&
+          /^Unsupported (?:shortcut|app)$/.test(e.message)
+        ) {
+          active.repaired = true;
+          this.server.send({
+            id,
+            result: {
+              success: false,
+              contentItems: [
+                {
+                  type: "inputText",
+                  text: `No actions ran: ${e.message}. Use only supported actions and shortcuts (never bare meta/super — e.g. meta+space to open search).`,
+                },
+              ],
+            },
+          });
+          return;
+        }
+        throw e;
+      }
       active.pending = true;
       let result;
       try {
-        result = await this.act(validate(steps));
+        result = await this.act(validated);
       } catch (e) {
         if (this.current !== active) return;
         throw e;
