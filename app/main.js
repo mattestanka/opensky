@@ -1239,6 +1239,7 @@ function disarm() {
 function arm() {
   handBack();
   disarm();
+  if (config.pauseOnMove === false) return;
   const moved = watchMovement(config.pointerMode);
   let reading = false;
   const id = (monitor = setInterval(
@@ -1506,8 +1507,13 @@ async function keyboardTarget(signal, check, expected) {
   let target;
   if (process.platform === "win32") target = await inFront(check, expected);
   else if (mac) target = await settledWindow(frontWindow, expected, delay);
-  else if (driver.keyboardTarget) target = await driver.keyboardTarget(signal);
-  else return null;
+  else if (driver.keyboardTarget) {
+    target = await driver.keyboardTarget(signal);
+    // On Mango, Wayland layer-shell surfaces (e.g. Noctalia launcher) have no
+    // toplevel client ID. Don't abort unless Opensky itself stole focus or
+    // focus jumped from one known toplevel window to another.
+    if (driver.mango && !target && !bar?.isFocused() && !expected) return null;
+  } else return null;
   signal.throwIfAborted();
   if (!target) throw Error("Paused · The target changed. Ask again.");
   return target;
@@ -1517,6 +1523,9 @@ async function execute(steps, localOnly, resolveStep) {
   if (!localOnly) shortcuts.reset();
   const token = epoch;
   const { signal } = guard;
+  const mangoUnattended =
+    driver.mango && reviewMode() === "never" && !resolveStep;
+  const skipGuard = localOnly || mangoUnattended;
   const bounds = compositor ? await driver.monitor() : primary().bounds;
   if (driver.mango) await driver.focusedWindow(signal).catch(() => {});
   let last = await cursor(),
@@ -1528,7 +1537,11 @@ async function execute(steps, localOnly, resolveStep) {
     const current = await cursor();
     if (reviewed && !ownPointer) last = current;
     if (token !== epoch) throw Error("Cancelled");
-    if (tookMouse(last, current) || bar.isFocused() || driver.typing())
+    if (
+      tookMouse(last, current) ||
+      (config.pauseOnMove !== false && bar.isFocused()) ||
+      driver.typing()
+    )
       throw Error("Paused · You took control");
     return current;
   };
@@ -1559,9 +1572,11 @@ async function execute(steps, localOnly, resolveStep) {
     // Bind each key step before review. An earlier click may legitimately
     // select a window, but approval must never transfer to another one.
     const target =
-      a === "type" || a === "press"
+      (a === "type" || a === "press") && !mangoUnattended
         ? await keyboardTarget(signal, check)
         : null;
+    if (mangoUnattended && (a === "type" || a === "press") && bar?.isFocused())
+      await driver.release().catch(() => {});
     const checkKeys = async () => {
       const changed = "Paused · The target changed. Ask again.";
       if (
@@ -1590,7 +1605,7 @@ async function execute(steps, localOnly, resolveStep) {
       ownPointer && s.x != null && (a === "move" || pointerInput)
         ? showPointer(s)
         : null;
-    const before = localOnly
+    const before = skipGuard
       ? {}
       : await guard.before(s, check, { requireReview: !!resolveStep });
     if (token !== epoch) throw Error("Cancelled");
@@ -1619,9 +1634,9 @@ async function execute(steps, localOnly, resolveStep) {
       driver.clicks?.();
     };
     starts({ strokes: mac && a === "press" ? 1 : 0 });
-    const stays = !localOnly && target ? guard.stays() : null;
+    const stays = !skipGuard && target ? guard.stays() : null;
     const verify = async () => {
-      if (localOnly) return;
+      if (skipGuard) return;
       if (token !== epoch) throw Error("Cancelled");
       if (a === "move") return guard.hover(s, before);
       const feedback = await guard.after(s, steps[index + 1], {
@@ -1728,7 +1743,7 @@ async function execute(steps, localOnly, resolveStep) {
       for (let i = 1; i <= frames; i++) {
         // Compare before the pointer gets there. A link that lights up under it
         // is Opensky's own doing.
-        if (i === frames && a.includes("click") && !localOnly)
+        if (i === frames && a.includes("click") && !skipGuard)
           await guard.recheck(before, s);
         await check();
         last = {
@@ -1747,7 +1762,7 @@ async function execute(steps, localOnly, resolveStep) {
         await check();
       }
       if (a.includes("click")) {
-        if (!p && !localOnly) {
+        if (!p && !skipGuard) {
           await guard.recheck(before, s);
           await check();
         }
