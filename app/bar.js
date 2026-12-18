@@ -59,6 +59,11 @@ function fit() {
   panel.style.width = width + "px";
   const height = panel.offsetHeight;
   if (!height) return;
+  if (prefs?.mango) {
+    clearTimeout(shrink);
+    resize(width, height);
+    return;
+  }
   resize(Math.max(width, size.width), Math.max(height, size.height));
   clearTimeout(shrink);
   shrink = setTimeout(() => resize(width, panel.offsetHeight || height), 430);

@@ -925,19 +925,22 @@ function barArea(display = shared()) {
     return { x: a.x, y: a.y + 38, width: a.width, height: a.height - 38 };
   return a;
 }
-const barScreen = {
-  getDisplayMatching: (r) => {
-    const d = screen.getDisplayMatching(r);
-    return { ...d, workArea: barArea(d) };
-  },
-  getPrimaryDisplay: () => {
-    const d = screen.getPrimaryDisplay();
-    return { ...d, workArea: barArea(d) };
-  },
-};
 function position(size) {
+  if (driver.mango) {
+    const prev = layout.last;
+    const next = layout.place(barArea(), null, size);
+    if (
+      !prev ||
+      next.x !== prev.x ||
+      next.y !== prev.y ||
+      next.width !== prev.width ||
+      next.height !== prev.height
+    )
+      bar.setBounds(next);
+    return;
+  }
   const bounds = bar.getBounds();
-  const next = layout.fit(driver.mango ? barScreen : screen, bounds, size);
+  const next = layout.fit(screen, bounds, size);
   if (Object.keys(next).some((key) => next[key] !== bounds[key]))
     bar.setBounds(next);
   // macOS draws the shadow from the shape of the window's contents.
@@ -1004,18 +1007,12 @@ async function show({ listen = true } = {}) {
   const opened =
     listen && !bar.isVisible() && !visibility?.parked && !setup?.active;
   if (visibility) visibility.parked = false;
-  if (driver.mango && !bar.isVisible()) {
+  if (driver.mango) {
     await driver.monitor().catch(() => {});
     if (bar.isDestroyed()) return;
     const area = barArea();
-    const current = bar.getBounds();
-    if (
-      current.x + current.width <= area.x ||
-      current.x >= area.x + area.width ||
-      current.y + current.height <= area.y ||
-      current.y >= area.y + area.height
-    )
-      bar.setBounds(layout.place(area, null, current));
+    const size = layout.last || bar.getBounds();
+    bar.setBounds(layout.place(area, null, size));
   }
   if (!bar.isFocused()) {
     if (waylandOnly) {

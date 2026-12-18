@@ -125,3 +125,13 @@ test("a Dock or taskbar that makes room isn't a changed display", () => {
   ])
     assert.equal(onlyRoom(metrics), false);
 });
+
+test("bottom-anchored Mango bar grows upward for Settings and returns cleanly to the bottom edge", () => {
+  const mangoArea = { x: 1920, y: 38, width: 2560, height: 1402 };
+  const bar = new BarBounds({ bottom: true });
+  const initial = bar.place(mangoArea, null);
+  assert.deepEqual(initial, { x: 3080, y: 1384, width: 240, height: 42 });
+  const settings = bar.place(mangoArea, null, { width: 352, height: 600 });
+  assert.deepEqual(settings, { x: 3024, y: 826, width: 352, height: 600 });
+  assert.deepEqual(bar.place(mangoArea, null, compact), initial);
+});

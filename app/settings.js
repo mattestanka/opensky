@@ -774,6 +774,7 @@ function settingsBack() {
 // is being typed and the focused control.
 function applyPrefs(next) {
   prefs = next;
+  document.body.classList.toggle("mango", !!prefs.mango);
   input.lang = prefs.language === "auto" ? "" : prefs.language;
   refresh();
   if (

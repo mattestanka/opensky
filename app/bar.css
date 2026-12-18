@@ -6,6 +6,9 @@
   transition: width var(--motion-move) var(--ease-out);
   width: 240px;
 }
+body.mango #bar {
+  transition: none;
+}
 #command {
   align-items: center;
   display: flex;

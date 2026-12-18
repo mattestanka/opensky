@@ -50,7 +50,10 @@ class BarBounds {
     );
     const y = Math.max(
       area.y,
-      Math.min(this.top, area.y + area.height - height),
+      Math.min(
+        this.top,
+        area.y + area.height - height - (this.bottom ? 14 : 0),
+      ),
     );
     this.last = { x, y, width, height };
     return this.last;
