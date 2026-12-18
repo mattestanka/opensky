@@ -11,6 +11,7 @@ const recipe = join(project, "packaging", "servers");
 const { platform, arch } = process;
 // These match electron-builder's ${os} and ${arch}.
 const os = { darwin: "mac", win32: "win" }[platform];
+const targetOs = os || (platform === "linux" ? "linux" : undefined);
 const digest = (data) => createHash("sha256").update(data).digest("hex");
 function run(program, args, cwd) {
   const { status, error } = spawnSync(program, args, {
@@ -46,11 +47,13 @@ const windows = [
   "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
 ];
 
+const linux = [];
+
 // builds: what to call each program and the flags it needs.
 function compile({ name, source, target, flags, builds, output }) {
   const options = [
     ...shared,
-    ...(platform === "win32" ? windows : mac),
+    ...(platform === "win32" ? windows : platform === "darwin" ? mac : linux),
     "-DOPENSKY_TARGET=" + target,
     "-DCMAKE_PROJECT_INCLUDE=" + join(recipe, "parent.cmake"),
     ...flags,
@@ -105,7 +108,8 @@ function compile({ name, source, target, flags, builds, output }) {
           throw Error(
             file + " needs " + runtime[0] + ", missing on clean PCs.",
           );
-      } else run("strip", ["-x", built]);
+      } else
+        run("strip", [platform === "linux" ? "--strip-unneeded" : "-x", built]);
       fs.copyFileSync(built, join(output, file));
     }
     fs.copyFileSync(join(checkout, "LICENSE"), join(output, "LICENSE"));
@@ -115,9 +119,9 @@ function compile({ name, source, target, flags, builds, output }) {
   }
   console.log(name + " built in " + output);
 }
-function folder(name) {
-  const output = join(project, "vendor", name, os + "-" + arch);
+function folder(name, forOs = os || targetOs) {
+  const output = join(project, "vendor", name, forOs + "-" + arch);
   fs.mkdirSync(output, { recursive: true });
   return output;
 }
-module.exports = { compile, folder, digest, os, platform };
+module.exports = { compile, folder, digest, os, targetOs, platform };

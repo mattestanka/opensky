@@ -1,5 +1,6 @@
 // Build the speech server and fetch its model for the installer. Everything is
 // pinned: Git verifies the source commit and the model must match its SHA-256.
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const { join } = require("node:path");
 const { model, modelDigest } = require("../app/whisper");
@@ -45,18 +46,49 @@ async function download(output) {
   fs.writeFileSync(file, data);
 }
 
+function cudaFlags() {
+  const flags = ["-DGGML_CUDA=ON"];
+  const arch =
+    process.env.OPENSKY_CUDA_ARCH ||
+    (() => {
+      const res = spawnSync(
+        "nvidia-smi",
+        ["--query-gpu=compute_cap", "--format=csv,noheader"],
+        { encoding: "utf8", timeout: 3000 },
+      );
+      const raw = (res.stdout || "").trim().split(/\r?\n/)[0]?.trim();
+      return raw && /^\d+\.\d+$/.test(raw) ? raw.replace(".", "") : "";
+    })();
+  if (arch) flags.push("-DCMAKE_CUDA_ARCHITECTURES=" + arch);
+  return flags;
+}
+
 async function main() {
-  if (!os) {
+  const buildLinux =
+    platform === "linux" &&
+    (process.argv.includes("--linux") ||
+      process.argv.includes("--cuda") ||
+      process.env.OPENSKY_BUILD_LINUX_WHISPER === "1" ||
+      process.env.OPENSKY_WHISPER_CUDA === "1");
+  if (!os && !buildLinux) {
     console.log("Speech recognition is packaged on macOS and Windows only.");
     return;
   }
-  const output = folder("whisper");
+  const useCuda =
+    buildLinux &&
+    (process.argv.includes("--cuda") ||
+      process.env.OPENSKY_WHISPER_CUDA === "1");
+  const output = folder("whisper", os || "linux");
   await download(output);
   compile({
-    name: "Speech recognition",
+    name: useCuda ? "Speech recognition (CUDA)" : "Speech recognition",
     source,
     target: "whisper-server",
-    flags: ["-DWHISPER_BUILD_IS_DEV=OFF", "-DWHISPER_BUILD_TESTS=OFF"],
+    flags: [
+      "-DWHISPER_BUILD_IS_DEV=OFF",
+      "-DWHISPER_BUILD_TESTS=OFF",
+      ...(useCuda ? cudaFlags() : []),
+    ],
     builds,
     output,
   });

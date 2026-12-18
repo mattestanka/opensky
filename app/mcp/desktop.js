@@ -1,5 +1,5 @@
-// Unified Mango-native Raw Computer Use engine + AI-to-AI Opensky worker.
-const { execFile } = require("node:child_process");
+// Unified Mango-native Raw Computer Use engine + warm persistent AI-to-AI Opensky worker.
+const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { setTimeout: sleep } = require("node:timers/promises");
@@ -10,8 +10,13 @@ const { selectProvider } = require("../headless/cli");
 const { LocalCommands } = require("../commands");
 const { cost } = require("../controls/cost");
 const { watchMovement } = require("../input-guard");
+const { takeProviderEnvironment } = require("../providers");
 const { LocalOcr } = require("./ocr");
 const { MangoAtspi } = require("./atspi");
+const { VisualDiff, diffImages } = require("./diff");
+const { createWaiter } = require("./wait");
+const { WorkerPool } = require("./worker");
+const { HudBridge } = require("./hud");
 
 const RISKY_EFFECTS = new Set([
   "pay",
@@ -22,16 +27,21 @@ const RISKY_EFFECTS = new Set([
   "agree",
 ]);
 
-function runGrim(args, signal, exec = execFile) {
+function runCmd(
+  file,
+  args,
+  { stdin, timeout = 15_000, maxBuffer = 64 * 1024 * 1024, signal } = {},
+  exec = execFile,
+) {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    exec(
-      "grim",
+    const child = exec(
+      file,
       args,
       {
         encoding: "buffer",
-        timeout: 15_000,
-        maxBuffer: 64 * 1024 * 1024,
+        timeout,
+        maxBuffer,
         signal,
       },
       (error, out) => {
@@ -40,12 +50,16 @@ function runGrim(args, signal, exec = execFile) {
         reject(
           Error(
             error.code === "ENOENT"
-              ? "Install grim to capture screenshots."
-              : "grim failed. Check your Wayland session.",
+              ? `Install ${file} to use this tool.`
+              : `${file} failed. Check your Wayland session.`,
           ),
         );
       },
     );
+    if (file === "wl-copy") child.stderr?.destroy();
+    child.stdin?.on("error", () => {});
+    if (stdin !== undefined) child.stdin?.end(stdin);
+    else child.stdin?.end();
   });
 }
 
@@ -91,7 +105,6 @@ function matchWindow(clients, { window_id, app_id, title } = {}) {
   });
   if (!matches.length)
     throw Error("No Mango window matched the given app_id/title selector.");
-  // Prefer focused, then visible, then first match.
   return (
     matches.find((c) => c.is_focused) ||
     matches.find((c) => c.is_visible && !c.is_minimized) ||
@@ -112,21 +125,115 @@ function clampRegion(r, bounds) {
   };
 }
 
+function toGrid(point, bounds) {
+  return {
+    x: Math.max(
+      0,
+      Math.min(1000, Math.round(((point.x - bounds.x) * 1000) / bounds.width)),
+    ),
+    y: Math.max(
+      0,
+      Math.min(1000, Math.round(((point.y - bounds.y) * 1000) / bounds.height)),
+    ),
+  };
+}
+
 function createDesktopTools({
   env = process.env,
   driver = linux(env),
   screen = createScreen({ platform: process.platform, env }),
   ocr = new LocalOcr(),
   atspi = new MangoAtspi({ env }),
+  diff = new VisualDiff(),
+  pool = new WorkerPool(),
+  hud,
   exec = execFile,
+  spawnProcess = spawn,
   delay = sleep,
   select = selectProvider,
+  watch,
 } = {}) {
   const shortcuts = new LocalCommands();
+  const activeJobs = new Set();
+  const bridge =
+    hud === null
+      ? null
+      : (hud ??
+        new HudBridge({
+          env,
+          onStop(reason) {
+            for (const job of activeJobs) job.abort(Error(reason));
+          },
+        }));
+
+  function withJobSignal(outerSignal) {
+    const controller = new AbortController();
+    const onOuter = () =>
+      controller.abort(outerSignal.reason || Error("Cancelled"));
+    outerSignal?.addEventListener("abort", onOuter, { once: true });
+    activeJobs.add(controller);
+    return {
+      signal: controller.signal,
+      release() {
+        activeJobs.delete(controller);
+        outerSignal?.removeEventListener("abort", onOuter);
+      },
+    };
+  }
 
   async function resolveWindow(selector, signal) {
     const clients = await driver.windows(signal);
     return matchWindow(clients, selector);
+  }
+
+  async function resolveScope(args = {}, signal) {
+    if (args.zoom || args.region) {
+      const r = args.zoom || args.region;
+      const region = {
+        x: Math.round(r.x),
+        y: Math.round(r.y),
+        width: Math.max(1, Math.round(r.width)),
+        height: Math.max(1, Math.round(r.height)),
+      };
+      return {
+        region,
+        monitor: null,
+        originX: region.x,
+        originY: region.y,
+        bounds: region,
+      };
+    }
+    if (args.window_id != null || args.app_id || args.title) {
+      const win = await resolveWindow(args, signal);
+      const mons = await driver.monitors(signal);
+      const mon =
+        mons.find((m) => m.name === win.monitor) ||
+        mons.find((m) => m.active) ||
+        mons[0];
+      const region = clampRegion(win, mon);
+      return {
+        region,
+        monitor: null,
+        originX: region.x,
+        originY: region.y,
+        bounds: region,
+        window: win,
+      };
+    }
+    const mons = await driver.monitors(signal);
+    const mon =
+      (args.monitor && mons.find((m) => m.name === args.monitor)) ||
+      mons.find((m) => m.active) ||
+      mons[0];
+    if (!mon) throw Error("No active Mango monitor found.");
+    const bounds = { x: mon.x, y: mon.y, width: mon.width, height: mon.height };
+    return {
+      region: null,
+      monitor: mon.name,
+      originX: mon.x,
+      originY: mon.y,
+      bounds,
+    };
   }
 
   async function ensureFocus(selector, autoFocus, signal) {
@@ -267,44 +374,18 @@ function createDesktopTools({
   }
 
   async function desktopFindText(args = {}, signal) {
-    let region = args.region || null;
-    let monitor = args.monitor || null;
-    let originX = 0;
-    let originY = 0;
-    let scopeBounds;
-    if (!region && (args.window_id != null || args.app_id || args.title)) {
-      const win = await resolveWindow(args, signal);
-      const mons = await driver.monitors(signal);
-      const mon =
-        mons.find((m) => m.name === win.monitor) ||
-        mons.find((m) => m.active) ||
-        mons[0];
-      region = clampRegion(win, mon);
-      scopeBounds = region;
-    } else if (!region) {
-      const mons = await driver.monitors(signal);
-      const mon =
-        (monitor && mons.find((m) => m.name === monitor)) ||
-        mons.find((m) => m.active) ||
-        mons[0];
-      monitor = mon.name;
-      originX = mon.x;
-      originY = mon.y;
-      scopeBounds = mon;
-    } else {
-      scopeBounds = region;
-    }
-    const maxDim = Math.max(scopeBounds.width, scopeBounds.height);
+    const scope = await resolveScope(args, signal);
+    const maxDim = Math.max(scope.bounds.width, scope.bounds.height);
     const scale =
       args.scale ?? (maxDim > 1920 ? Math.min(1, 1600 / maxDim) : 1);
     if (args.query) {
       const res = await ocr.findText(
         {
           query: args.query,
-          monitor: region ? null : monitor,
-          region,
-          originX,
-          originY,
+          monitor: scope.monitor,
+          region: scope.region,
+          originX: scope.originX,
+          originY: scope.originY,
           scale,
           caseSensitive: Boolean(args.case_sensitive),
           exact: Boolean(args.exact),
@@ -312,44 +393,119 @@ function createDesktopTools({
         },
         signal,
       );
-      return { ...res, bounds: scopeBounds };
+      return { ...res, bounds: scope.bounds };
     }
     const scanned = await ocr.scan(
       {
-        monitor: region ? null : monitor,
-        region,
-        originX,
-        originY,
+        monitor: scope.monitor,
+        region: scope.region,
+        originX: scope.originX,
+        originY: scope.originY,
         scale,
       },
       signal,
     );
     return {
-      bounds: scopeBounds,
+      bounds: scope.bounds,
       total_lines: scanned.boxes.length,
       lines: scanned.boxes.slice(0, args.max_lines ?? 120),
     };
   }
 
+  async function buildGroundingMap(mode, args, bounds, signal) {
+    const targets = [];
+    const wantAtspi = mode === "atspi" || mode === "both" || mode === true;
+    const wantOcr = mode === "ocr" || mode === "both";
+    let snapshotId = null;
+    if (wantAtspi) {
+      try {
+        const snap = await desktopAppState(
+          {
+            window_id: args.window_id,
+            app_id: args.app_id,
+            title: args.title,
+            interactive_only: true,
+            max_nodes: 80,
+          },
+          signal,
+        );
+        if (snap?.atspi_available && snap.elements?.length) {
+          snapshotId = snap.snapshot_id;
+          for (const el of snap.elements) {
+            targets.push({
+              source: "atspi",
+              element_index: el.index,
+              role: el.role,
+              text: el.name,
+              x: el.bounds.x,
+              y: el.bounds.y,
+              width: el.bounds.width,
+              height: el.bounds.height,
+              center_x: el.center_x,
+              center_y: el.center_y,
+              editable: el.editable,
+            });
+          }
+        }
+      } catch {}
+    }
+    if (wantOcr || (wantAtspi && targets.length === 0 && mode !== "atspi")) {
+      try {
+        const scanned = await desktopFindText(
+          {
+            window_id: args.window_id,
+            app_id: args.app_id,
+            title: args.title,
+            monitor: args.monitor,
+            region: args.zoom || args.region,
+            max_lines: 60,
+          },
+          signal,
+        );
+        for (const box of scanned.lines || []) {
+          targets.push({
+            source: "ocr",
+            text: box.text,
+            x: box.x,
+            y: box.y,
+            width: box.width,
+            height: box.height,
+            center_x: box.center_x,
+            center_y: box.center_y,
+            confidence: box.confidence,
+          });
+        }
+      } catch {}
+    }
+    return {
+      ...(snapshotId ? { snapshot_id: snapshotId } : {}),
+      bounds,
+      count: targets.length,
+      targets,
+    };
+  }
+
   async function desktopScreenshot(args = {}, signal) {
-    const target =
-      args.target ||
-      (args.window_id != null || args.app_id || args.title
-        ? "window"
-        : args.region
-          ? "region"
-          : args.monitor
-            ? "monitor"
-            : "active_monitor");
+    const isZoom = Boolean(args.zoom);
+    const target = isZoom
+      ? "region"
+      : args.target ||
+        (args.window_id != null || args.app_id || args.title
+          ? "window"
+          : args.region
+            ? "region"
+            : args.monitor
+              ? "monitor"
+              : "active_monitor");
     const format = args.format === "png" ? "png" : "jpeg";
     const quality = Math.max(20, Math.min(100, Number(args.quality ?? 78)));
-    const maxDim = Math.max(
-      320,
-      Math.min(4096, Number(args.max_dimension ?? 1440)),
-    );
+    // Native 1:1 DPI magnification for zoom crops unless overridden.
+    const maxDim = isZoom
+      ? Math.max(320, Math.min(4096, Number(args.max_dimension ?? 4096)))
+      : Math.max(320, Math.min(4096, Number(args.max_dimension ?? 1440)));
     const grimArgs = [];
     let bounds;
-    let label = target;
+    let label = isZoom ? "zoom" : target;
 
     if (target === "window") {
       const win =
@@ -369,13 +525,14 @@ function createDesktopTools({
       );
       label = `window:${win.id}:${win.appid || win.title}`;
     } else if (target === "region") {
-      if (!args.region)
-        throw Error("region target requires { x, y, width, height }.");
+      const r = args.zoom || args.region;
+      if (!r)
+        throw Error("region/zoom target requires { x, y, width, height }.");
       bounds = {
-        x: Math.round(args.region.x),
-        y: Math.round(args.region.y),
-        width: Math.max(1, Math.round(args.region.width)),
-        height: Math.max(1, Math.round(args.region.height)),
+        x: Math.round(r.x),
+        y: Math.round(r.y),
+        width: Math.max(1, Math.round(r.width)),
+        height: Math.max(1, Math.round(r.height)),
       };
       grimArgs.push(
         "-g",
@@ -400,13 +557,15 @@ function createDesktopTools({
       label = mon.name;
     }
 
-    const scale = Math.min(1, maxDim / Math.max(bounds.width, bounds.height));
+    const scale = isZoom
+      ? 1
+      : Math.min(1, maxDim / Math.max(bounds.width, bounds.height));
     if (scale < 1) grimArgs.push("-s", String(scale));
     if (format === "png") grimArgs.push("-t", "png", "-l", "1", "-");
     else grimArgs.push("-t", "jpeg", "-q", String(quality), "-");
 
     const t0 = performance.now();
-    const buf = await runGrim(grimArgs, signal, exec);
+    const buf = await runCmd("grim", grimArgs, { signal }, exec);
     const ms = +(performance.now() - t0).toFixed(1);
     const imageSize = fit(bounds.width, bounds.height);
     const mimeType = format === "png" ? "image/png" : "image/jpeg";
@@ -422,6 +581,14 @@ function createDesktopTools({
       capture_ms: ms,
       recommended_width: imageSize.width,
     };
+    if (args.include_targets) {
+      meta.grounding = await buildGroundingMap(
+        args.include_targets,
+        args,
+        bounds,
+        signal,
+      );
+    }
     if (args.save_path) {
       const outPath = path.resolve(String(args.save_path));
       await fs.mkdir(path.dirname(outPath), { recursive: true });
@@ -432,6 +599,221 @@ function createDesktopTools({
       ...meta,
       _image: { data: buf.toString("base64"), mimeType },
     };
+  }
+
+  async function desktopDiff(args = {}, signal) {
+    const action = args.action || "snapshot";
+    if (action === "snapshot") {
+      const scope = await resolveScope(args, signal);
+      const res = await diff.snapshot(
+        {
+          ...scope,
+          scale: Number(args.scale ?? 0.5),
+          baselineId: args.baseline_id,
+        },
+        signal,
+      );
+      return { ...res, bounds: scope.bounds };
+    }
+    if (action === "compare") {
+      return diff.compare(
+        {
+          baselineId: args.baseline_id,
+          thresholdPercent: Number(args.threshold_percent ?? 0.2),
+          channelTolerance: Number(args.channel_tolerance ?? 12),
+        },
+        signal,
+      );
+    }
+    throw Error("desktop_diff action must be 'snapshot' or 'compare'.");
+  }
+
+  async function desktopClipboard(args = {}, signal) {
+    const action = args.action;
+    if (!action)
+      throw Error("action is required (read, write, list_types, paste_text).");
+    if (action === "list_types") {
+      const out = await runCmd("wl-paste", ["--list-types"], { signal }, exec);
+      return {
+        types: out
+          .toString("utf8")
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+      };
+    }
+    if (action === "read") {
+      const mime = args.mime_type || "text/plain;charset=utf-8";
+      const out = await runCmd(
+        "wl-paste",
+        ["--no-newline", "--type", mime],
+        { signal },
+        exec,
+      );
+      if (mime.startsWith("image/")) {
+        return {
+          mime_type: mime,
+          bytes: out.length,
+          _image: { data: out.toString("base64"), mimeType: mime },
+        };
+      }
+      const text = out.toString("utf8");
+      return { mime_type: mime, length: text.length, text };
+    }
+    if (action === "write") {
+      if (typeof args.text !== "string") throw Error("write requires text.");
+      const mime = args.mime_type || "text/plain;charset=utf-8";
+      await runCmd(
+        "wl-copy",
+        ["--type", mime],
+        { stdin: Buffer.from(args.text, "utf8"), signal },
+        exec,
+      );
+      return { ok: true, action, mime_type: mime, length: args.text.length };
+    }
+    if (action === "paste_text") {
+      if (typeof args.text !== "string" || !args.text)
+        throw Error("paste_text requires non-empty text.");
+      if (args.window_id != null || args.app_id || args.title)
+        await ensureFocus(args, Boolean(args.auto_focus), signal);
+      let previous = null;
+      try {
+        previous = (
+          await runCmd(
+            "wl-paste",
+            ["--no-newline", "--type", "text/plain;charset=utf-8"],
+            { signal },
+            exec,
+          )
+        ).toString("utf8");
+      } catch {}
+      await runCmd(
+        "wl-copy",
+        ["--type", "text/plain;charset=utf-8"],
+        { stdin: Buffer.from(args.text, "utf8"), signal },
+        exec,
+      );
+      await delay(30);
+      const focused = driver.mango ? await driver.focusedWindow(signal) : null;
+      const isTerminal =
+        args.terminal ??
+        /ghostty|kitty|alacritty|wezterm|foot|konsole|terminal/i.test(
+          focused?.appid || "",
+        );
+      await driver.press(isTerminal ? "primary+shift+v" : "primary+v", signal);
+      await delay(Number(args.restore_delay_ms ?? 90));
+      let restored = false;
+      if (args.restore !== false && previous !== null) {
+        try {
+          const current = (
+            await runCmd(
+              "wl-paste",
+              ["--no-newline", "--type", "text/plain;charset=utf-8"],
+              { signal },
+              exec,
+            )
+          ).toString("utf8");
+          if (current === args.text) {
+            await runCmd(
+              "wl-copy",
+              ["--type", "text/plain;charset=utf-8"],
+              { stdin: Buffer.from(previous, "utf8"), signal },
+              exec,
+            );
+            restored = true;
+          }
+        } catch {}
+      }
+      return {
+        ok: true,
+        action,
+        length: args.text.length,
+        shortcut: isTerminal ? "primary+shift+v" : "primary+v",
+        clipboard_restored: restored,
+      };
+    }
+    throw Error("Unsupported desktop_clipboard action: " + action);
+  }
+
+  const waiter = createWaiter({
+    env,
+    driver,
+    diff,
+    findText: desktopFindText,
+    appState: desktopAppState,
+    summarizeWindow,
+    resolveScope,
+    delay,
+    watch,
+  });
+
+  async function desktopWaitFor(args = {}, outerSignal) {
+    const job = withJobSignal(outerSignal);
+    try {
+      return await waiter.waitFor(args, job.signal);
+    } finally {
+      job.release();
+    }
+  }
+
+  async function desktopLaunch(args = {}, outerSignal) {
+    const command = String(args.command || "").trim();
+    if (!command) throw Error("command is required.");
+    const cmdArgs = Array.isArray(args.args) ? args.args.map(String) : [];
+    const job = withJobSignal(outerSignal);
+    try {
+      const existingIds = driver.mango
+        ? (await driver.windows(job.signal)).map((c) => c.id)
+        : [];
+      const childEnv = { ...env };
+      takeProviderEnvironment(childEnv);
+      const pid = await new Promise((resolve, reject) => {
+        const child = spawnProcess(command, cmdArgs, {
+          env: childEnv,
+          cwd: args.cwd || undefined,
+          stdio: "ignore",
+          detached: true,
+        });
+        child.once("error", (err) =>
+          reject(
+            Error(
+              err.code === "ENOENT"
+                ? `Could not launch "${command}": command not found.`
+                : `Could not launch "${command}": ${err.message}`,
+            ),
+          ),
+        );
+        child.once("spawn", () => {
+          const p = child.pid;
+          child.unref();
+          resolve(p);
+        });
+      });
+      if (args.wait === false || !driver.mango) {
+        return { ok: true, command, pid };
+      }
+      const waitRes = await waiter.waitForWindow(
+        {
+          condition: "window_open",
+          exclude_ids: existingIds,
+          app_id: args.wait_app_id,
+          title: args.wait_title,
+          pid: !args.wait_app_id && !args.wait_title ? pid : undefined,
+          timeout_ms: Number(args.timeout_ms ?? 8000),
+        },
+        job.signal,
+      );
+      return {
+        ok: true,
+        command,
+        pid,
+        window_opened: Boolean(waitRes.matched),
+        ...(waitRes.window ? { window: waitRes.window } : {}),
+        elapsed_ms: waitRes.elapsed_ms,
+      };
+    } finally {
+      job.release();
+    }
   }
 
   async function resolvePoint(step, signal) {
@@ -488,6 +870,21 @@ function createDesktopTools({
     return null;
   }
 
+  async function hudPoint(point, label, signal) {
+    if (!bridge) return;
+    try {
+      const mon = await driver.monitor(signal);
+      const g = toGrid(point, mon);
+      bridge.mark({
+        action: "label",
+        x: g.x,
+        y: g.y,
+        text: label,
+        bounds: mon,
+      });
+    } catch {}
+  }
+
   async function runSingleInput(step, signal) {
     const action = step.action;
     if (!action) throw Error("step.action is required.");
@@ -504,6 +901,9 @@ function createDesktopTools({
       const ms = Math.max(0, Math.min(10_000, Number(step.ms ?? 250)));
       await delay(ms);
       return { ok: true, action, ms };
+    }
+    if (action === "paste_text") {
+      return desktopClipboard({ ...step, action: "paste_text" }, signal);
     }
     if (action === "perform_action") {
       return atspi.performAction(
@@ -539,6 +939,7 @@ function createDesktopTools({
       const pt = await resolvePoint(step, signal);
       if (!pt)
         throw Error("move requires (x, y), element_index, selector or text.");
+      await hudPoint(pt, "MCP · move", signal);
       await driver.move({ x: pt.x, y: pt.y }, signal);
       const after = await driver.cursor(signal);
       return {
@@ -552,7 +953,10 @@ function createDesktopTools({
       ["click", "double_click", "right_click", "middle_click"].includes(action)
     ) {
       const pt = await resolvePoint(step, signal);
-      if (pt) await driver.move({ x: pt.x, y: pt.y }, signal);
+      if (pt) {
+        await hudPoint(pt, `MCP · ${action}`, signal);
+        await driver.move({ x: pt.x, y: pt.y }, signal);
+      }
       const button =
         action === "right_click"
           ? "right"
@@ -583,6 +987,7 @@ function createDesktopTools({
         : null;
       if (!from || !to)
         throw Error("drag requires from: {x, y} and to: {x, y}.");
+      await hudPoint(to, "MCP · drag", signal);
       await driver.drag(
         from,
         to,
@@ -618,9 +1023,26 @@ function createDesktopTools({
     throw Error("Unsupported desktop_input action: " + action);
   }
 
-  async function collectObservation(observe, args, signal) {
+  async function collectObservation(observe, args, beforeDiff, signal) {
     if (!observe || observe === "none") return null;
     await delay(Number(args.settle_ms ?? 60));
+    if (observe === "diff" && beforeDiff) {
+      const after = await diff.capture(
+        {
+          monitor: beforeDiff.monitor,
+          region: beforeDiff.region,
+          originX: beforeDiff.originX,
+          originY: beforeDiff.originY,
+          scale: beforeDiff.scale,
+        },
+        signal,
+      );
+      return diffImages(beforeDiff.image, after.image, {
+        originX: beforeDiff.originX,
+        originY: beforeDiff.originY,
+        scale: beforeDiff.scale,
+      });
+    }
     if (observe === "window_screenshot") {
       return desktopScreenshot(
         {
@@ -672,229 +1094,282 @@ function createDesktopTools({
     return null;
   }
 
-  async function desktopInput(args = {}, signal) {
-    const result = await runSingleInput(args, signal);
-    const observation = await collectObservation(args.observe, args, signal);
-    const out = { ...result };
-    if (observation) {
-      if (observation._image) {
-        out._image = observation._image;
-        const { _image, ...obsMeta } = observation;
-        out.observation = obsMeta;
-      } else {
-        out.observation = observation;
+  async function desktopInput(args = {}, outerSignal) {
+    const job = withJobSignal(outerSignal);
+    try {
+      let beforeDiff = null;
+      if (args.observe === "diff") {
+        const scope = await resolveScope(args, job.signal);
+        beforeDiff = await diff.capture({ ...scope, scale: 0.5 }, job.signal);
       }
+      const result = await runSingleInput(args, job.signal);
+      const observation = await collectObservation(
+        args.observe,
+        args,
+        beforeDiff,
+        job.signal,
+      );
+      const out = { ...result };
+      if (observation) {
+        if (observation._image) {
+          out._image = observation._image;
+          const { _image, ...obsMeta } = observation;
+          out.observation = obsMeta;
+        } else {
+          out.observation = observation;
+        }
+      }
+      return out;
+    } finally {
+      bridge?.done();
+      job.release();
     }
-    return out;
   }
 
-  async function desktopBatch(args = {}, signal) {
+  async function desktopBatch(args = {}, outerSignal) {
     const steps = args.steps;
     if (!Array.isArray(steps) || !steps.length)
       throw Error("desktop_batch requires a non-empty steps array.");
     if (steps.length > 30)
       throw Error("At most 30 steps per desktop_batch call.");
-    const defaultTarget =
-      args.window_id != null || args.app_id || args.title
-        ? {
-            window_id: args.window_id,
-            app_id: args.app_id,
-            title: args.title,
-            auto_focus: Boolean(args.auto_focus),
-          }
-        : null;
-    if (defaultTarget?.auto_focus)
-      await ensureFocus(defaultTarget, true, signal);
-    const results = [];
-    for (let i = 0; i < steps.length; i++) {
-      signal?.throwIfAborted();
-      const s =
-        defaultTarget &&
-        steps[i].window_id == null &&
-        !steps[i].app_id &&
-        !steps[i].title &&
-        !["focus_window", "window_action", "wait"].includes(steps[i].action)
-          ? { ...defaultTarget, auto_focus: false, ...steps[i] }
-          : steps[i];
-      const res = await runSingleInput(s, signal);
-      results.push({ step: i, ...res });
-      if (i < steps.length - 1 && s.action !== "wait") await delay(25);
-    }
-    const observation = await collectObservation(args.observe, args, signal);
-    const out = { ok: true, completed: results.length, results };
-    if (observation) {
-      if (observation._image) {
-        out._image = observation._image;
-        const { _image, ...obsMeta } = observation;
-        out.observation = obsMeta;
-      } else {
-        out.observation = observation;
+    const job = withJobSignal(outerSignal);
+    try {
+      const defaultTarget =
+        args.window_id != null || args.app_id || args.title
+          ? {
+              window_id: args.window_id,
+              app_id: args.app_id,
+              title: args.title,
+              auto_focus: Boolean(args.auto_focus),
+            }
+          : null;
+      if (defaultTarget?.auto_focus)
+        await ensureFocus(defaultTarget, true, job.signal);
+      let beforeDiff = null;
+      if (args.observe === "diff") {
+        const scope = await resolveScope(args, job.signal);
+        beforeDiff = await diff.capture({ ...scope, scale: 0.5 }, job.signal);
       }
+      bridge?.status(`Opensky MCP · running ${steps.length} steps…`);
+      const results = [];
+      for (let i = 0; i < steps.length; i++) {
+        job.signal.throwIfAborted();
+        const s =
+          defaultTarget &&
+          steps[i].window_id == null &&
+          !steps[i].app_id &&
+          !steps[i].title &&
+          !["focus_window", "window_action", "wait"].includes(steps[i].action)
+            ? { ...defaultTarget, auto_focus: false, ...steps[i] }
+            : steps[i];
+        const res = await runSingleInput(s, job.signal);
+        results.push({ step: i, ...res });
+        if (i < steps.length - 1 && s.action !== "wait") await delay(25);
+      }
+      const observation = await collectObservation(
+        args.observe,
+        args,
+        beforeDiff,
+        job.signal,
+      );
+      const out = { ok: true, completed: results.length, results };
+      if (observation) {
+        if (observation._image) {
+          out._image = observation._image;
+          const { _image, ...obsMeta } = observation;
+          out.observation = obsMeta;
+        } else {
+          out.observation = observation;
+        }
+      }
+      return out;
+    } finally {
+      bridge?.done();
+      job.release();
     }
-    return out;
   }
 
-  async function openskyInspect(args = {}, signal) {
+  async function openskyInspect(args = {}, outerSignal) {
     const question = String(args.question || "").trim();
     if (!question) throw Error("question is required.");
+    const job = withJobSignal(outerSignal);
     const t0 = performance.now();
-    const shot = await desktopScreenshot(
-      {
-        target:
-          args.window_id != null || args.app_id || args.title
-            ? "window"
-            : args.monitor
-              ? "monitor"
-              : "active_monitor",
-        window_id: args.window_id,
-        app_id: args.app_id,
-        title: args.title,
-        monitor: args.monitor,
-        format: "jpeg",
-        quality: 78,
-        max_dimension: 1440,
-      },
-      signal,
-    );
-    const dataUrl = `data:${shot._image.mimeType};base64,${shot._image.data}`;
-    const providerId = args.provider || "chatgpt";
-    const model =
-      args.model || (providerId === "chatgpt" ? "gpt-6.1-terra" : undefined);
-    const chosen = select({ provider: providerId, model }, env);
-    let selectedModel = chosen.model;
-    const answer = await new Promise((resolve, reject) => {
-      const Client = chosen.Client;
-      let settled = false;
-      const finish = (err, text) => {
-        if (settled) return;
-        settled = true;
-        signal?.removeEventListener("abort", onAbort);
-        try {
-          client.close();
-        } catch {}
-        if (err) reject(err);
-        else resolve(text);
-      };
-      const onAbort = () => finish(Error("Cancelled"));
-      signal?.addEventListener("abort", onAbort, { once: true });
-      const client = new Client(chosen.key, {
-        provider: chosen.id,
-        model: chosen.model,
-        ...chosen.options,
-        preferences:
-          "Read-only visual inspection delegated by another AI agent. Do NOT call the desktop tool or perform any actions. Answer the question concisely and report any visible errors, UI issues, or relevant details.",
-        arm() {},
-        cancel() {},
-        status() {},
-        selected(m) {
-          selectedModel = m;
+    try {
+      const shot = await desktopScreenshot(
+        {
+          target:
+            args.window_id != null || args.app_id || args.title
+              ? "window"
+              : args.monitor
+                ? "monitor"
+                : "active_monitor",
+          window_id: args.window_id,
+          app_id: args.app_id,
+          title: args.title,
+          monitor: args.monitor,
+          format: "jpeg",
+          quality: 78,
+          max_dimension: 1440,
         },
-        frame: async () => dataUrl,
-        act: async () => {
-          throw Error("Read-only inspection cannot perform desktop actions.");
-        },
-        done: (text) => finish(null, text),
-        error: (msg) => finish(Error(msg)),
+        job.signal,
+      );
+      const dataUrl = `data:${shot._image.mimeType};base64,${shot._image.data}`;
+      const providerId = args.provider || "chatgpt";
+      const model =
+        args.model || (providerId === "chatgpt" ? "gpt-6.1-terra" : undefined);
+      const { _image, ...shotMeta } = shot;
+
+      if (providerId === "chatgpt" && pool) {
+        const res = await pool.runTurn({
+          prompt: question + " (Do not act; answer concisely.)",
+          model,
+          sessionId: args.session_id,
+          resetSession: Boolean(args.reset_session),
+          readOnly: true,
+          preferences:
+            "Read-only visual inspection delegated by another AI agent. Do NOT call any tools. Answer concisely and report any visible errors, layout bugs, or details.",
+          frame: async () => dataUrl,
+          signal: job.signal,
+        });
+        return {
+          status: "done",
+          model: res.model,
+          session_id: res.session_id,
+          session_reused: res.session_reused,
+          server_warm: res.server_warm,
+          answer: res.text,
+          captured: shotMeta,
+          elapsed_ms: +(performance.now() - t0).toFixed(1),
+        };
+      }
+
+      const chosen = select({ provider: providerId, model }, env);
+      let selectedModel = chosen.model;
+      const answer = await new Promise((resolve, reject) => {
+        const Client = chosen.Client;
+        let settled = false;
+        const finish = (err, text) => {
+          if (settled) return;
+          settled = true;
+          job.signal.removeEventListener("abort", onAbort);
+          try {
+            client.close();
+          } catch {}
+          if (err) reject(err);
+          else resolve(text);
+        };
+        const onAbort = () => finish(Error("Cancelled"));
+        job.signal.addEventListener("abort", onAbort, { once: true });
+        const client = new Client(chosen.key, {
+          provider: chosen.id,
+          model: chosen.model,
+          ...chosen.options,
+          preferences:
+            "Read-only visual inspection delegated by another AI agent. Do NOT call the desktop tool or perform any actions.",
+          arm() {},
+          cancel() {},
+          status() {},
+          selected(m) {
+            selectedModel = m;
+          },
+          frame: async () => dataUrl,
+          act: async () => {
+            throw Error("Read-only inspection cannot perform desktop actions.");
+          },
+          done: (text) => finish(null, text),
+          error: (msg) => finish(Error(msg)),
+        });
+        client
+          .ask(question + " (Do not act; answer only.)")
+          .catch((e) => finish(e));
       });
-      client
-        .ask(question + " (Do not act; answer only.)")
-        .catch((e) => finish(e));
-    });
-    const { _image, ...shotMeta } = shot;
-    return {
-      status: "done",
-      model: selectedModel,
-      answer,
-      captured: shotMeta,
-      elapsed_ms: +(performance.now() - t0).toFixed(1),
-    };
+      return {
+        status: "done",
+        model: selectedModel,
+        answer,
+        captured: shotMeta,
+        elapsed_ms: +(performance.now() - t0).toFixed(1),
+      };
+    } finally {
+      job.release();
+    }
   }
 
-  async function openskyDo(args = {}, signal) {
+  async function openskyDo(args = {}, outerSignal) {
     const task = String(args.task || "").trim();
     if (!task) throw Error("task is required.");
+    const job = withJobSignal(outerSignal);
     const t0 = performance.now();
     const approval = args.approval || "matters";
     if (!["matters", "strict", "inspect", "none"].includes(approval))
       throw Error("approval must be one of: matters, strict, inspect, none.");
-    if (args.window_id != null || args.app_id || args.title)
-      await ensureFocus(args, true, signal);
 
-    // Zero-token fast path for built-in local commands!
-    const localStep = shortcuts.match(task);
-    if (localStep && approval !== "inspect") {
-      const runner = createRunner({ driver, screen, delay });
-      await runner.act([localStep], { signal });
-      const focused = driver.mango ? await driver.focusedWindow(signal) : null;
-      return {
-        status: "done",
-        zero_token_local: true,
-        summary: `Executed local command: ${localStep.action}`,
-        actions: [localStep],
-        focused_window: focused ? summarizeWindow(focused) : null,
-        elapsed_ms: +(performance.now() - t0).toFixed(1),
-      };
-    }
+    try {
+      if (args.window_id != null || args.app_id || args.title)
+        await ensureFocus(args, true, job.signal);
 
-    const providerId = args.provider || "chatgpt";
-    const model =
-      args.model || (providerId === "chatgpt" ? "gpt-6.1-terra" : undefined);
-    const chosen = select({ provider: providerId, model }, env);
-    const maxRounds = Math.max(1, Math.min(20, Number(args.max_rounds ?? 12)));
-    const runner = createRunner({
-      driver,
-      screen,
-      delay,
-      onMark: (m) => marks.push(m),
-    });
-    const actions = [];
-    const marks = [];
-    let latestControls = [];
-    let latestBounds = null;
-    let rounds = 0;
-    let selectedModel = chosen.model;
-    let pendingApproval = null;
-    let monitorTimer = null;
+      // Zero-token fast path for built-in local commands!
+      const localStep = shortcuts.match(task);
+      if (localStep && approval !== "inspect") {
+        const runner = createRunner({ driver, screen, delay });
+        await runner.act([localStep], { signal: job.signal });
+        const focused = driver.mango
+          ? await driver.focusedWindow(job.signal)
+          : null;
+        return {
+          status: "done",
+          zero_token_local: true,
+          summary: `Executed local command: ${localStep.action}`,
+          actions: [localStep],
+          focused_window: focused ? summarizeWindow(focused) : null,
+          elapsed_ms: +(performance.now() - t0).toFixed(1),
+        };
+      }
 
-    const disarm = () => {
-      clearInterval(monitorTimer);
-      monitorTimer = null;
-    };
+      const providerId = args.provider || "chatgpt";
+      const model =
+        args.model || (providerId === "chatgpt" ? "gpt-6.1-terra" : undefined);
+      const maxRounds = Math.max(
+        1,
+        Math.min(20, Number(args.max_rounds ?? 12)),
+      );
+      const actions = [];
+      const marks = [];
+      let latestControls = [];
+      let rounds = 0;
+      let pendingApproval = null;
+      let monitorTimer = null;
 
-    const result = await new Promise((resolve) => {
-      const controller = new AbortController();
-      const onOuterAbort = () => controller.abort();
-      signal?.addEventListener("abort", onOuterAbort, { once: true });
-      let settled = false;
-      const done = (payload) => {
-        if (settled) return;
-        settled = true;
-        disarm();
-        controller.abort();
-        signal?.removeEventListener("abort", onOuterAbort);
-        try {
-          client?.close();
-        } catch {}
-        resolve(payload);
+      const runner = createRunner({
+        driver,
+        screen,
+        delay,
+        onMark: (m) => {
+          marks.push(m);
+          bridge?.mark(m);
+        },
+      });
+      const disarm = () => {
+        clearInterval(monitorTimer);
+        monitorTimer = null;
       };
 
-      let client;
+      const turnController = new AbortController();
+      const onJobAbort = () =>
+        turnController.abort(job.signal.reason || Error("Cancelled"));
+      job.signal.addEventListener("abort", onJobAbort, { once: true });
+
       const arm = () => {
         disarm();
         const moved = watchMovement();
         let reading = false;
         const id = (monitorTimer = setInterval(async () => {
-          if (reading || settled) return;
+          if (reading || turnController.signal.aborted) return;
           reading = true;
           try {
             const pt = await screen.cursor();
             if (id === monitorTimer && (moved(pt) || driver.typing())) {
-              client?.interrupt();
-              done({
-                status: "paused",
-                summary:
-                  "Paused because the user moved the pointer or took control.",
-              });
+              turnController.abort(Error("Paused · You took control"));
             }
           } catch {
           } finally {
@@ -903,169 +1378,254 @@ function createDesktopTools({
         }, 60));
       };
 
-      const Client = chosen.Client;
-      client = new Client(chosen.key, {
-        provider: chosen.id,
-        model: chosen.model,
-        ...chosen.options,
-        preferences:
-          "You are a focused desktop worker delegated by another AI agent on Linux (Mango Wayland). " +
-          "Complete the requested desktop job cleanly in as few rounds as possible. " +
-          "When done or blocked, report back concisely: (1) what you did, (2) what you observed, (3) any problems/errors and suggested solutions.",
-        arm,
-        cancel() {
-          disarm();
-          controller.abort();
-        },
-        status() {},
-        selected(m) {
-          selectedModel = m;
-        },
-        async frame() {
-          if (controller.signal.aborted) return "";
-          return screen.frame(controller.signal);
-        },
-        async observe() {
-          if (!driver.mango || controller.signal.aborted) return "";
-          try {
-            const [snap, mon] = await Promise.all([
-              atspi.snapshot(
-                { interactiveOnly: true, maxNodes: 64, maxDepth: 24 },
-                controller.signal,
-              ),
-              driver.monitor(controller.signal),
-            ]);
-            latestBounds = mon;
-            if (!snap?.atspi_available || !snap.elements?.length) {
-              latestControls = [];
-              return "";
-            }
-            latestControls = snap.elements;
-            const lines = snap.elements.slice(0, 48).map((el) => {
-              const gx = Math.round(((el.center_x - mon.x) * 1000) / mon.width);
-              const gy = Math.round(
-                ((el.center_y - mon.y) * 1000) / mon.height,
-              );
-              return `- ${el.role} "${el.name}" (${gx},${gy})`;
-            });
-            return (
-              "Focused window controls (0-1000 grid):\n" + lines.join("\n")
-            );
-          } catch {
+      const observe = async () => {
+        if (!driver.mango || turnController.signal.aborted) return "";
+        try {
+          const [snap, mon] = await Promise.all([
+            atspi.snapshot(
+              { interactiveOnly: true, maxNodes: 64, maxDepth: 24 },
+              turnController.signal,
+            ),
+            driver.monitor(turnController.signal),
+          ]);
+          if (!snap?.atspi_available || !snap.elements?.length) {
             latestControls = [];
             return "";
           }
-        },
-        async act(steps, localOnly) {
-          disarm();
-          supported(steps);
-          if (approval === "inspect") {
-            pendingApproval = { reason: "inspect_mode", steps };
-            throw Error("Approval required: read-only inspect mode.");
-          }
-          if (++rounds > maxRounds)
-            throw Error(`Reached max_rounds (${maxRounds}).`);
-          const bounds = await screen.bounds();
-          latestBounds = bounds;
-          if (!localOnly && approval !== "none") {
-            const focused = driver.mango
-              ? await driver.focusedWindow(controller.signal)
-              : null;
-            const app = focused ? { id: focused.appid || "" } : null;
-            for (const step of steps) {
-              let item = null;
-              if (step.x != null && step.y != null && latestControls.length) {
-                const px =
-                  bounds.x + Math.round((step.x * bounds.width) / 1000);
-                const py =
-                  bounds.y + Math.round((step.y * bounds.height) / 1000);
-                item =
-                  latestControls.find(
-                    (el) =>
-                      px >= el.bounds.x &&
-                      px <= el.bounds.x + el.bounds.width &&
-                      py >= el.bounds.y &&
-                      py <= el.bounds.y + el.bounds.height,
-                  ) || null;
-              }
-              const kind = cost(step, {
-                app,
-                item,
-                platform: process.platform,
-              });
-              const block =
-                approval === "strict" ? Boolean(kind) : RISKY_EFFECTS.has(kind);
-              if (block) {
-                pendingApproval = {
-                  reason: kind,
-                  focused_app: app?.id || null,
-                  ...(item
-                    ? { control: { role: item.role, name: item.name } }
-                    : {}),
-                  steps,
-                };
-                throw Error(
-                  `Approval required before "${kind}" action (${step.action}${item?.name ? `: ${item.name}` : ""}).`,
-                );
-              }
+          latestControls = snap.elements;
+          const lines = snap.elements.slice(0, 48).map((el) => {
+            const gx = Math.round(((el.center_x - mon.x) * 1000) / mon.width);
+            const gy = Math.round(((el.center_y - mon.y) * 1000) / mon.height);
+            return `- ${el.role} "${el.name}" (${gx},${gy})`;
+          });
+          return "Focused window controls (0-1000 grid):\n" + lines.join("\n");
+        } catch {
+          latestControls = [];
+          return "";
+        }
+      };
+
+      const act = async (steps, localOnly) => {
+        disarm();
+        supported(steps);
+        if (approval === "inspect") {
+          pendingApproval = { reason: "inspect_mode", steps };
+          throw Error("Approval required: read-only inspect mode.");
+        }
+        if (++rounds > maxRounds)
+          throw Error(`Reached max_rounds (${maxRounds}).`);
+        const bounds = await screen.bounds();
+        if (!localOnly && approval !== "none") {
+          const focused = driver.mango
+            ? await driver.focusedWindow(turnController.signal)
+            : null;
+          const app = focused ? { id: focused.appid || "" } : null;
+          for (const step of steps) {
+            let item = null;
+            if (step.x != null && step.y != null && latestControls.length) {
+              const px = bounds.x + Math.round((step.x * bounds.width) / 1000);
+              const py = bounds.y + Math.round((step.y * bounds.height) / 1000);
+              item =
+                latestControls.find(
+                  (el) =>
+                    px >= el.bounds.x &&
+                    px <= el.bounds.x + el.bounds.width &&
+                    py >= el.bounds.y &&
+                    py <= el.bounds.y + el.bounds.height,
+                ) || null;
+            }
+            const kind = cost(step, { app, item, platform: process.platform });
+            const block =
+              approval === "strict" ? Boolean(kind) : RISKY_EFFECTS.has(kind);
+            if (block) {
+              pendingApproval = {
+                reason: kind,
+                focused_app: app?.id || null,
+                ...(item
+                  ? { control: { role: item.role, name: item.name } }
+                  : {}),
+                steps,
+              };
+              throw Error(
+                `Approval required before "${kind}" action (${step.action}${item?.name ? `: ${item.name}` : ""}).`,
+              );
             }
           }
-          const resultText = await runner.act(steps, {
-            signal: controller.signal,
-            bounds,
-          });
-          actions.push(...steps);
-          return resultText;
-        },
-        done: (text) => done({ status: "done", summary: text }),
-        error: (msg) => {
-          if (pendingApproval)
-            return done({
-              status: "needs_approval",
-              summary: msg,
-              pending_approval: pendingApproval,
-            });
-          if (/You took control/i.test(msg))
-            return done({ status: "paused", summary: msg });
-          return done({ status: "error", summary: msg });
-        },
-      });
-      client.ask(task).catch((e) => {
-        if (pendingApproval)
-          return done({
-            status: "needs_approval",
-            summary: e.message,
-            pending_approval: pendingApproval,
-          });
-        done({ status: "error", summary: e.message });
-      });
-    });
+        }
+        bridge?.status(
+          `Opensky MCP · ${steps.map((s) => s.action).join(", ")}`,
+          bounds,
+        );
+        const resultText = await runner.act(steps, {
+          signal: turnController.signal,
+          bounds,
+        });
+        actions.push(...steps);
+        return resultText;
+      };
 
-    const [focused, mon] = await Promise.all([
-      driver.mango ? driver.focusedWindow(signal).catch(() => null) : null,
-      driver.monitor(signal).catch(() => null),
-    ]);
-    let savedPath = null;
-    if (args.save_screenshot_path) {
-      const shot = await desktopScreenshot(
-        {
-          target: "active_monitor",
-          save_path: args.save_screenshot_path,
-        },
-        signal,
-      );
-      savedPath = shot.saved_path;
+      bridge?.status(`Opensky MCP · ${task.slice(0, 60)}`);
+      const preferences =
+        "You are a focused desktop worker delegated by another AI agent on Linux (Mango Wayland). " +
+        "Complete the requested desktop job cleanly in as few rounds as possible. " +
+        "When done or blocked, report back concisely: (1) what you did, (2) what you observed, (3) any problems/errors and suggested solutions.";
+
+      let outcome;
+      try {
+        if (providerId === "chatgpt" && pool) {
+          const res = await pool.runTurn({
+            prompt: task,
+            model,
+            sessionId: args.session_id,
+            resetSession: Boolean(args.reset_session),
+            readOnly: approval === "inspect",
+            preferences,
+            frame: () => screen.frame(turnController.signal),
+            observe,
+            act,
+            arm,
+            signal: turnController.signal,
+          });
+          outcome = {
+            status: "done",
+            summary: res.text,
+            model: res.model,
+            session_id: res.session_id,
+            session_reused: res.session_reused,
+            server_warm: res.server_warm,
+            session_turns: res.session_turns,
+          };
+        } else {
+          const chosen = select({ provider: providerId, model }, env);
+          let selectedModel = chosen.model;
+          const fallback = await new Promise((resolve) => {
+            let settled = false;
+            const finish = (payload) => {
+              if (settled) return;
+              settled = true;
+              try {
+                client?.close();
+              } catch {}
+              resolve(payload);
+            };
+            let client;
+            const onAbort = () => {
+              client?.interrupt();
+              finish({
+                status: /took control|Stopped/i.test(
+                  turnController.signal.reason?.message || "",
+                )
+                  ? "paused"
+                  : "error",
+                summary: turnController.signal.reason?.message || "Cancelled",
+              });
+            };
+            turnController.signal.addEventListener("abort", onAbort, {
+              once: true,
+            });
+            const Client = chosen.Client;
+            client = new Client(chosen.key, {
+              provider: chosen.id,
+              model: chosen.model,
+              ...chosen.options,
+              preferences,
+              arm,
+              cancel: disarm,
+              status() {},
+              selected(m) {
+                selectedModel = m;
+              },
+              frame: () => screen.frame(turnController.signal),
+              observe,
+              act,
+              done: (text) => finish({ status: "done", summary: text }),
+              error: (msg) => finish({ status: "error", summary: msg }),
+            });
+            client
+              .ask(task)
+              .catch((e) => finish({ status: "error", summary: e.message }));
+          });
+          outcome = { ...fallback, model: selectedModel };
+        }
+      } catch (err) {
+        const msg = err?.message || String(err);
+        if (pendingApproval) {
+          outcome = {
+            status: "needs_approval",
+            summary: msg,
+            pending_approval: pendingApproval,
+            model: model || "gpt-6.1-terra",
+          };
+        } else if (/took control|Stopped via/i.test(msg)) {
+          outcome = {
+            status: "paused",
+            summary: msg,
+            model: model || "gpt-6.1-terra",
+          };
+        } else {
+          outcome = {
+            status: "error",
+            summary: msg,
+            model: model || "gpt-6.1-terra",
+          };
+        }
+      } finally {
+        disarm();
+        job.signal.removeEventListener("abort", onJobAbort);
+        bridge?.done();
+      }
+
+      if (pendingApproval && outcome.status !== "needs_approval") {
+        outcome = {
+          ...outcome,
+          status: "needs_approval",
+          pending_approval: pendingApproval,
+        };
+      }
+
+      const [focused, mon] = await Promise.all([
+        driver.mango
+          ? driver.focusedWindow(job.signal).catch(() => null)
+          : null,
+        driver.monitor(job.signal).catch(() => null),
+      ]);
+      let savedPath = null;
+      if (args.save_screenshot_path) {
+        const shot = await desktopScreenshot(
+          {
+            target: "active_monitor",
+            save_path: args.save_screenshot_path,
+          },
+          job.signal,
+        );
+        savedPath = shot.saved_path;
+      }
+      return {
+        ...outcome,
+        rounds,
+        actions,
+        ...(marks.length ? { marks } : {}),
+        active_monitor: mon,
+        focused_window: focused ? summarizeWindow(focused) : null,
+        ...(savedPath ? { saved_screenshot_path: savedPath } : {}),
+        elapsed_ms: +(performance.now() - t0).toFixed(1),
+      };
+    } finally {
+      job.release();
+    }
+  }
+
+  function openskySessions(args = {}) {
+    if (!pool) return { sessions: [] };
+    if (args.action === "close" && args.session_id) {
+      return {
+        closed: pool.closeSession(args.session_id),
+        session_id: args.session_id,
+      };
     }
     return {
-      ...result,
-      model: selectedModel,
-      rounds,
-      actions,
-      ...(marks.length ? { marks } : {}),
-      active_monitor: mon,
-      focused_window: focused ? summarizeWindow(focused) : null,
-      ...(savedPath ? { saved_screenshot_path: savedPath } : {}),
-      elapsed_ms: +(performance.now() - t0).toFixed(1),
+      server_warm: Boolean(pool.server && !pool.server.closed),
+      sessions: pool.listSessions(),
     };
   }
 
@@ -1077,9 +1637,18 @@ function createDesktopTools({
     desktopScreenshot,
     desktopInput,
     desktopBatch,
+    desktopWaitFor,
+    desktopDiff,
+    desktopClipboard,
+    desktopLaunch,
     openskyInspect,
     openskyDo,
+    openskySessions,
     close() {
+      for (const job of activeJobs) job.abort(Error("Server closing."));
+      activeJobs.clear();
+      bridge?.close();
+      pool?.close();
       ocr.close();
     },
   };

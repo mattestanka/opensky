@@ -107,6 +107,7 @@ const { Numbers, numberCommand } = require("./controls/numbers");
 const { platformAccess } = require("./controls/platform");
 const { pointTarget } = require("./controls/map");
 const { closeLabelWorker, readLabel } = require("./pointing");
+const { createHudHost, signalStopAll } = require("./mcp/hud");
 const { isWorkflow, managesWorkflows, workflow } = require("./workflows");
 const {
   approve,
@@ -210,6 +211,7 @@ let bar,
   stopActiveWatch;
 // A custom port means someone runs their own speech server.
 let whisper = null;
+let hudHost = null;
 const packagedPrograms = (name) =>
   app.isPackaged
     ? path.join(process.resourcesPath, name)
@@ -217,14 +219,14 @@ const packagedPrograms = (name) =>
         __dirname,
         "../vendor",
         name,
-        (mac ? "mac" : "win") + "-" + process.arch,
+        (mac ? "mac" : linux ? "linux" : "win") + "-" + process.arch,
       );
 function packagedWhisper() {
-  if (linux || process.env.OPENSKY_WHISPER_PORT) return;
+  if (process.env.OPENSKY_WHISPER_PORT) return;
   const server = new WhisperServer(packagedPrograms("whisper"));
   server.incomplete = !server.available();
-  // From source, people may not have built it. An installed app always has it.
-  if (server.incomplete && !app.isPackaged) return;
+  // On Linux, or from source, whisper is optional until built.
+  if (server.incomplete && (linux || !app.isPackaged)) return;
   whisper = server;
   usePackagedWhisper(server);
 }
@@ -1142,6 +1144,8 @@ function cancel() {
   if (!numbers.active) clearOverlay();
 }
 function stop(message = "") {
+  hudHost?.broadcastStop();
+  if (driver.mango) signalStopAll().catch(() => {});
   numbers.clear();
   shortcuts.reset();
   clearTimeout(idleTimer);
@@ -2345,6 +2349,8 @@ function windowFor(file, options) {
   return win;
 }
 function cleanup() {
+  hudHost?.close();
+  hudHost = null;
   numbers.clear();
   guard.reset();
   epoch++;
@@ -2488,6 +2494,30 @@ else
       });
     presence = new Presence({ state: presenceState, choose, open: show, tr });
     applyPresence();
+    if (driver.mango && !waylandOnly) {
+      hudHost = createHudHost({
+        onEvent(msg) {
+          if (!overlay || overlay.isDestroyed()) return;
+          if (msg.event === "done") return clearOverlay();
+          if (msg.bounds && typeof msg.bounds.x === "number")
+            overlay.setBounds(msg.bounds);
+          if (msg.event === "status" && msg.text) {
+            mark({ action: "label", x: 500, y: 38, text: msg.text });
+          } else if (msg.event === "mark") {
+            mark({
+              action: ["label", "box", "line"].includes(msg.action)
+                ? msg.action
+                : "label",
+              x: msg.x,
+              y: msg.y,
+              w: msg.w,
+              h: msg.h,
+              text: msg.text,
+            });
+          }
+        },
+      });
+    }
     if (!waylandOnly) updates.schedule(config.automaticUpdates);
     // macOS activates the app on its first launch. That must not reveal a
     // login start; a later Dock click still opens the bar.

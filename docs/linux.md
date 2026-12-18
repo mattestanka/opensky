@@ -81,6 +81,10 @@ Copy or source [packaging/mango/opensky.conf](../packaging/mango/opensky.conf) i
 
 If `python3-dbus` and AT-SPI are active, Opensky also inspects controls locally on the focused Mango window for `point to`, `show numbers`, direct button clicks and keyboard focus guards without sending screenshots.
 
+For local GPU-accelerated speech recognition on Linux, build Opensky’s pinned `whisper.cpp` server once (`node scripts/whisper.js --cuda` for NVIDIA GPUs or `node scripts/whisper.js --linux` for CPU). When built into `vendor/whisper/linux-x64`, Opensky starts it automatically and keeps voice transcription local.
+
+To expose Opensky as an MCP server (both warm persistent AI delegation via `opensky_do`/`opensky_inspect` and Mango-native raw computer use tools), run `npm run mcp` (`bin/opensky-mcp.js`). Pressing `Super + Alt + Esc` (`opensky --stop`) cancels active MCP desktop jobs immediately.
+
 ## GNOME on Wayland
 
 Open the AppImage or run `opensky` from the extracted archive. Install the portal dependencies listed above first.

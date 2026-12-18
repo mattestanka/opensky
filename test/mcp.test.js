@@ -1,9 +1,13 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { parsePpm, groupLines, matchQuery } = require("../app/mcp/ocr");
+const { diffImages, VisualDiff } = require("../app/mcp/diff");
+const { WorkerPool } = require("../app/mcp/worker");
+const { HudBridge, createHudHost, signalStopAll } = require("../app/mcp/hud");
 const { createDesktopTools } = require("../app/mcp/desktop");
 const { createServer, TOOLS } = require("../app/mcp/server");
 const { linux } = require("../app/linux");
@@ -302,6 +306,8 @@ test("Raw computer use tools work cleanly over MCP server JSON-RPC 2.0", async (
   const f = fakeFixture();
   const desktop = createDesktopTools({
     ...f,
+    pool: null,
+    hud: null,
     delay: async () => {},
   });
   const server = createServer({ desktop });
@@ -428,6 +434,8 @@ test("opensky_do handles zero-token local commands, delegated worker reports, an
   }
   const desktop = createDesktopTools({
     ...f,
+    pool: null,
+    hud: null,
     delay: async () => {},
     select: () => ({
       id: "chatgpt",
@@ -462,6 +470,8 @@ test("opensky_do handles zero-token local commands, delegated worker reports, an
   // 4. opensky_inspect is strictly read-only
   const inspectDesktop = createDesktopTools({
     ...f,
+    pool: null,
+    hud: null,
     delay: async () => {},
     select: () => ({
       id: "chatgpt",
@@ -487,4 +497,271 @@ test("opensky_do handles zero-token local commands, delegated worker reports, an
   assert.equal(qa.status, "done");
   assert.match(qa.answer, /aligned properly/);
   assert.equal(qa._image, undefined);
+});
+
+test("WorkerPool keeps Codex warm across calls and reuses multi-turn session_id", async () => {
+  let spawns = 0;
+  let threadSeq = 0;
+  const rpcs = [];
+  class FakeTransport {
+    constructor() {
+      spawns++;
+      this.closed = false;
+    }
+    async account() {
+      rpcs.push("account");
+      return true;
+    }
+    async request(method, params) {
+      rpcs.push(method);
+      if (method === "model/list") {
+        return {
+          data: [
+            {
+              model: "gpt-6.1-terra",
+              inputModalities: ["text", "image"],
+              isDefault: false,
+            },
+          ],
+        };
+      }
+      if (method === "thread/start") {
+        return { thread: { id: "thr_" + ++threadSeq } };
+      }
+      if (method === "turn/start") {
+        const turnId = "turn_" + rpcs.length;
+        queueMicrotask(() => {
+          this.onEvent?.({
+            method: "item/agentMessage/delta",
+            params: {
+              threadId: params.threadId,
+              turnId,
+              delta: "Reply to: " + params.input.at(-1).text,
+            },
+          });
+          this.onEvent?.({
+            method: "turn/completed",
+            params: {
+              threadId: params.threadId,
+              turn: { id: turnId, status: "completed" },
+            },
+          });
+        });
+        return { turn: { id: turnId } };
+      }
+      return {};
+    }
+    send() {}
+    close() {
+      this.closed = true;
+    }
+  }
+  const pool = new WorkerPool({ Transport: FakeTransport, idleMs: 60_000 });
+  try {
+    const t1 = await pool.runTurn({
+      prompt: "First check",
+      frame: async () => "data:image/jpeg;base64,ZmFrZQ==",
+    });
+    assert.equal(spawns, 1);
+    assert.equal(t1.server_warm, false);
+    assert.equal(t1.session_reused, false);
+    assert.equal(t1.session_turns, 1);
+    assert.match(t1.text, /First check/);
+
+    const t2 = await pool.runTurn({
+      prompt: "Follow up",
+      sessionId: t1.session_id,
+      frame: async () => "data:image/jpeg;base64,ZmFrZQ==",
+    });
+    assert.equal(spawns, 1);
+    assert.equal(t2.server_warm, true);
+    assert.equal(t2.session_reused, true);
+    assert.equal(t2.session_turns, 2);
+    assert.equal(t2.session_id, t1.session_id);
+    assert.equal(rpcs.filter((m) => m === "thread/start").length, 1);
+    assert.equal(pool.listSessions().length, 1);
+    assert.equal(pool.closeSession(t1.session_id), true);
+    assert.equal(pool.listSessions().length, 0);
+  } finally {
+    pool.close();
+  }
+});
+
+test("VisualDiff computes pixel percent and global changed_bounds accurately", () => {
+  const mk = (fill, patch) => {
+    const data = new Uint8ClampedArray(10 * 10 * 4);
+    for (let i = 0; i < 100; i++) {
+      data[i * 4] = fill;
+      data[i * 4 + 1] = fill;
+      data[i * 4 + 2] = fill;
+      data[i * 4 + 3] = 255;
+    }
+    if (patch) {
+      for (let y = patch.y; y < patch.y + patch.h; y++)
+        for (let x = patch.x; x < patch.x + patch.w; x++)
+          data[(y * 10 + x) * 4] = 250;
+    }
+    return { width: 10, height: 10, data };
+  };
+  const base = mk(20);
+  const same = diffImages(base, mk(20), {
+    originX: 1920,
+    originY: 0,
+    scale: 0.5,
+  });
+  assert.equal(same.changed, false);
+  assert.equal(same.changed_percent, 0);
+  assert.equal(same.changed_bounds, null);
+
+  const moved = diffImages(base, mk(20, { x: 2, y: 3, w: 4, h: 2 }), {
+    originX: 1920,
+    originY: 0,
+    scale: 0.5,
+  });
+  assert.equal(moved.changed, true);
+  assert.equal(moved.changed_pixels, 8);
+  assert.equal(moved.changed_percent, 8);
+  assert.deepEqual(moved.changed_bounds, {
+    x: 1924,
+    y: 6,
+    width: 8,
+    height: 4,
+  });
+});
+
+test("Reactive desktop_wait_for streams Mango watch events and HUD kill-switch aborts active jobs", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-mcp-live-"));
+  const mangoSock = path.join(dir, "mango.sock");
+  const srv = net.createServer((conn) => {
+    conn.setEncoding("utf8");
+    conn.on("data", (d) => {
+      if (d.includes("watch all-clients")) {
+        setTimeout(() => {
+          conn.write(
+            JSON.stringify({
+              clients: [
+                {
+                  id: 77,
+                  pid: 9999,
+                  appid: "calculator",
+                  title: "Calculator",
+                  monitor: "DP-1",
+                  tags: [1],
+                  x: 2000,
+                  y: 100,
+                  width: 400,
+                  height: 500,
+                  is_focused: true,
+                  is_visible: true,
+                },
+              ],
+            }) + "\n",
+          );
+        }, 25);
+      }
+    });
+  });
+  await new Promise((r) => srv.listen(mangoSock, r));
+
+  const hudEvents = [];
+  const hudEnv = { XDG_RUNTIME_DIR: dir, MANGO_INSTANCE_SIGNATURE: mangoSock };
+  const hudHost = createHudHost({
+    env: hudEnv,
+    onEvent: (e) => hudEvents.push(e),
+  });
+  const f = fakeFixture();
+  const desktop = createDesktopTools({
+    ...f,
+    env: hudEnv,
+    pool: null,
+    delay: async () => {},
+  });
+
+  try {
+    // 1. Reactive Mango window_open wait wakes up from Unix socket stream
+    const waited = await desktop.desktopWaitFor({
+      condition: "window_open",
+      app_id: "calculator",
+      timeout_ms: 2000,
+    });
+    assert.equal(waited.matched, true);
+    assert.equal(waited.reactive_stream, true);
+    assert.equal(waited.window.id, 77);
+
+    // 2. Clean grounding map + native-DPI zoom in desktop_screenshot
+    const zoomed = await desktop.desktopScreenshot({
+      zoom: { x: 2000, y: 100, width: 300, height: 200 },
+      include_targets: "both",
+      window_id: 3,
+    });
+    assert.equal(zoomed.scale, 1);
+    assert.equal(zoomed.grounding.count, 3);
+    assert.equal(zoomed.grounding.snapshot_id, "snap1");
+
+    // 3. HUD bridge delivers live marks & signalStopAll cancels an active wait!
+    await desktop.desktopInput({ action: "click", x: 2050, y: 120 });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(hudEvents.some((e) => e.event === "mark"));
+
+    const hangingWait = desktop.desktopWaitFor({
+      condition: "window_open",
+      app_id: "never-opens",
+      timeout_ms: 10_000,
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    const signaled = await signalStopAll(hudEnv);
+    assert.equal(signaled, 1);
+    await assert.rejects(hangingWait, /Cancelled|Stopped/);
+  } finally {
+    desktop.close();
+    hudHost.close();
+    srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("desktop_clipboard supports read, write, list_types and safe paste_text with terminal auto-detect", async () => {
+  const f = fakeFixture();
+  let clip = "original-clip";
+  const exec = (file, args, opts, cb) => {
+    const child = {
+      stderr: { destroy() {} },
+      stdin: {
+        on() {},
+        end(data) {
+          if (file === "wl-copy" && data)
+            clip = Buffer.from(data).toString("utf8");
+          if (file === "wl-paste" && args.includes("--list-types"))
+            return cb(null, Buffer.from("text/plain;charset=utf-8\n"));
+          if (file === "wl-paste") return cb(null, Buffer.from(clip));
+          cb(null, Buffer.alloc(0));
+        },
+      },
+    };
+    return child;
+  };
+  const desktop = createDesktopTools({
+    ...f,
+    pool: null,
+    hud: null,
+    exec,
+    delay: async () => {},
+  });
+  assert.deepEqual(
+    (await desktop.desktopClipboard({ action: "list_types" })).types,
+    ["text/plain;charset=utf-8"],
+  );
+  assert.equal(
+    (await desktop.desktopClipboard({ action: "read" })).text,
+    "original-clip",
+  );
+  const pasted = await desktop.desktopClipboard({
+    action: "paste_text",
+    text: "hello 🚀 multiline\nline2",
+    window_id: 9,
+    auto_focus: true,
+  });
+  assert.equal(pasted.shortcut, "primary+shift+v");
+  assert.equal(pasted.clipboard_restored, true);
+  assert.equal(clip, "original-clip");
 });
