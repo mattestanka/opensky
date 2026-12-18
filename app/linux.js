@@ -246,7 +246,26 @@ function linux(
   const mango = Boolean(env.MANGO_INSTANCE_SIGNATURE) && !hypr;
   let mangoGain = null;
   let mangoBounds = null;
+  let mangoFront = null;
   let useMangoSocket = exec === run && Boolean(env.MANGO_INSTANCE_SIGNATURE);
+  function rememberMangoFocus(client) {
+    const id = client?.id;
+    const pid = client?.pid;
+    const appid = typeof client?.appid === "string" ? client.appid.trim() : "";
+    if (
+      !Number.isSafeInteger(id) ||
+      id <= 0 ||
+      !Number.isSafeInteger(pid) ||
+      pid <= 0 ||
+      pid === process.pid ||
+      appid.toLowerCase().includes("opensky")
+    ) {
+      mangoFront = null;
+      return null;
+    }
+    mangoFront = appid ? { id: appid, name: appid, pid } : null;
+    return String(id);
+  }
   function pointerTool() {
     if (env.OPENSKY_MANGO_POINTER === "wlrctl") return "wlrctl";
     if (env.OPENSKY_MANGO_POINTER === "ydotool") return "ydotool";
@@ -313,6 +332,7 @@ function linux(
     get bounds() {
       return mangoBounds;
     },
+    frontApp: () => mangoFront,
     wayland: waylandCommands(env, exec),
     launch,
     typing: () => false,
@@ -329,21 +349,10 @@ function linux(
             );
           } catch (error) {
             if (signal?.aborted) throw signal.reason || error;
+            mangoFront = null;
             return null;
           }
-          const id = client?.id;
-          const pid = client?.pid;
-          const appid = typeof client?.appid === "string" ? client.appid : "";
-          if (
-            !Number.isSafeInteger(id) ||
-            id <= 0 ||
-            !Number.isSafeInteger(pid) ||
-            pid <= 0 ||
-            pid === process.pid ||
-            appid.toLowerCase().includes("opensky")
-          )
-            return null;
-          return String(id);
+          return rememberMangoFocus(client);
         }
       : env.WAYLAND_DISPLAY || hypr
         ? undefined
@@ -443,13 +452,16 @@ function linux(
     async focusedWindow(signal) {
       if (!mango) return null;
       try {
-        return await mangoJson(
+        const client = await mangoJson(
           ["get", "focusing-client"],
           "the Mango window",
           signal,
         );
+        rememberMangoFocus(client);
+        return client;
       } catch (error) {
         if (signal?.aborted) throw signal.reason || error;
+        mangoFront = null;
         return null;
       }
     },

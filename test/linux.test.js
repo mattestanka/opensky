@@ -192,8 +192,31 @@ test("Mango uses mmsg and ydotool for monitors, pointer, clicks, scroll, keys, c
   });
   assert.deepEqual(driver.bounds, mon);
   assert.equal(await driver.keyboardTarget(), "11");
+  assert.deepEqual(driver.frontApp(), {
+    id: "zen",
+    name: "zen",
+    pid: process.pid + 5,
+  });
+  const { cost } = require("../app/controls/cost");
+  assert.equal(
+    cost(
+      { action: "press", text: "enter", effect: "none" },
+      { app: driver.frontApp(), platform: "linux" },
+    ),
+    null,
+  );
+  focusedClient = { id: 14, pid: process.pid + 6, appid: "ghostty" };
+  assert.equal(await driver.keyboardTarget(), "14");
+  assert.equal(
+    cost(
+      { action: "press", text: "enter", effect: "none" },
+      { app: driver.frontApp(), platform: "linux" },
+    ),
+    "run",
+  );
   focusedClient = { id: 12, pid: process.pid, appid: "electron" };
   assert.equal(await driver.keyboardTarget(), null);
+  assert.equal(driver.frontApp(), null);
   focusedClient = { id: 13, pid: process.pid + 5, appid: "Opensky" };
   assert.equal(await driver.keyboardTarget(), null);
   focusedClient = { error: "no focused client" };

@@ -331,7 +331,7 @@ const guard = new Guard({
   },
   showLabel: mark,
   read: () => media("frame"),
-  front: frontApp,
+  front: driver.mango ? () => driver.frontApp() : frontApp,
   approve: async (proposal) => {
     let keyboard = false,
       clicked = false,
@@ -1518,6 +1518,7 @@ async function execute(steps, localOnly, resolveStep) {
   const token = epoch;
   const { signal } = guard;
   const bounds = compositor ? await driver.monitor() : primary().bounds;
+  if (driver.mango) await driver.focusedWindow(signal).catch(() => {});
   let last = await cursor(),
     result = "";
   const check = async (reviewed = false) => {
