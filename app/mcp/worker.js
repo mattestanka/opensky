@@ -364,10 +364,7 @@ class WorkerPool {
             try {
               validated = validate(steps);
             } catch (err) {
-              if (
-                !state.repaired &&
-                /^Unsupported (?:shortcut|app)$/.test(err.message)
-              ) {
+              if (!state.repaired && !/^Expected 1/.test(err.message)) {
                 state.repaired = true;
                 server.send({
                   id,
@@ -376,7 +373,7 @@ class WorkerPool {
                     contentItems: [
                       {
                         type: "inputText",
-                        text: `No actions ran: ${err.message}. Use only supported actions and shortcuts (never bare meta/super — e.g. meta+space to open search).`,
+                        text: `No actions ran: ${err.message}. Use coordinates 0..1000 (both x and y together; omit x/y on type and press), valid shortcuts (never bare meta/super — e.g. meta+space to open search), and supported actions.`,
                       },
                     ],
                   },

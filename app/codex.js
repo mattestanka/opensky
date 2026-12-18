@@ -398,10 +398,7 @@ class Subscription {
       try {
         validated = validate(steps);
       } catch (e) {
-        if (
-          !active.repaired &&
-          /^Unsupported (?:shortcut|app)$/.test(e.message)
-        ) {
+        if (!active.repaired && !/^Expected 1/.test(e.message)) {
           active.repaired = true;
           this.server.send({
             id,
@@ -410,7 +407,7 @@ class Subscription {
               contentItems: [
                 {
                   type: "inputText",
-                  text: `No actions ran: ${e.message}. Use only supported actions and shortcuts (never bare meta/super — e.g. meta+space to open search).`,
+                  text: `No actions ran: ${e.message}. Use coordinates 0..1000 (both x and y together; omit x/y on type and press), valid shortcuts (never bare meta/super — e.g. meta+space to open search), and supported actions.`,
                 },
               ],
             },

@@ -1838,8 +1838,13 @@ function connect() {
   }[mode];
   let settled;
   // Only when a request is on its way. While somebody is still talking, the
-  // bar stays, with Stop in reach.
+  // bar stays, with Stop in reach. On Mango the overlay bar stays visible so
+  // the person always sees listening/working status (clicks under it still park it).
   function prepare() {
+    if (driver.mango) {
+      presence?.setToolTip(voice ? listeningTip() : tr("Opensky · Working"));
+      return;
+    }
     if (!reviewing() && visibility.park()) {
       presence?.setToolTip(voice ? listeningTip() : tr("Opensky · Working"));
       settled = delay(55);
