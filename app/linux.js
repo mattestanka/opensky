@@ -369,9 +369,67 @@ function linux(
               ? id
               : null;
           },
-    async release() {
-      if (hypr) await dispatch("hl.dsp.focus({ last = true })");
-      else if (mango) await mangoJson(["dispatch", "focuslast"], "Mango focus");
+    async release(signal) {
+      if (hypr) return dispatch("hl.dsp.focus({ last = true })");
+      if (!mango) return;
+      try {
+        const [{ monitors }, { clients }] = await Promise.all([
+          mangoJson(["get", "all-monitors"], "Mango monitors", signal),
+          mangoJson(["get", "all-clients"], "Mango windows", signal),
+        ]);
+        const active =
+          (Array.isArray(monitors) && monitors.find((m) => m.active)) ||
+          monitors?.[0];
+        if (active && Array.isArray(clients)) {
+          const isOwn = (c) =>
+            c.pid === process.pid ||
+            String(c.appid || "")
+              .toLowerCase()
+              .includes("opensky");
+          const visibleOnActive = clients.filter(
+            (c) =>
+              c &&
+              c.monitor === active.name &&
+              c.is_visible &&
+              !c.is_minimized &&
+              !isOwn(c),
+          );
+          const preferred =
+            (active.active_client?.id != null &&
+              visibleOnActive.find((c) => c.id === active.active_client.id)) ||
+            visibleOnActive[0];
+          if (preferred) {
+            rememberMangoFocus(preferred);
+            await mangoJson(
+              ["dispatch", "focusid," + preferred.id],
+              "Mango focus",
+              signal,
+            );
+            return;
+          }
+        }
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason || error;
+      }
+      await mangoJson(["dispatch", "focuslast"], "Mango focus", signal);
+    },
+    async workspace(signal) {
+      if (!mango) return null;
+      try {
+        const { monitors } = await mangoJson(
+          ["get", "all-monitors"],
+          "Mango monitors",
+          signal,
+        );
+        const active =
+          (Array.isArray(monitors) && monitors.find((m) => m.active)) ||
+          monitors?.[0];
+        if (!active?.name || !Array.isArray(active.active_tags)) return null;
+        return active.name + ":" + active.active_tags.join(",");
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason || error;
+        return null;
+      }
     },
     async cursor(signal) {
       if (mango) return mangoCursor(signal);

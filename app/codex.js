@@ -439,6 +439,11 @@ class Subscription {
         result = await this.act(validated);
       } catch (e) {
         if (this.current !== active) return;
+        if (e?.message === "Paused · Workspace changed.") {
+          this.interrupt();
+          this.done(e.message);
+          return;
+        }
         throw e;
       }
       if (this.current !== active) return;

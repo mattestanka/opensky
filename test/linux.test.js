@@ -264,6 +264,8 @@ test("Mango uses mmsg and ydotool for monitors, pointer, clicks, scroll, keys, c
         undefined,
       ],
       ["ydotool", ["type", "-d", "2", "-H", "2", "-f", "-"], "hi"],
+      ["mmsg", ["get", "all-monitors"], undefined],
+      ["mmsg", ["get", "all-clients"], undefined],
       ["mmsg", ["dispatch", "focuslast"], undefined],
     ],
   );
@@ -329,6 +331,60 @@ test("Mango ydotool keyboard handles Unicode via clipboard restore, releases mod
       .filter(([f, a]) => f === "mmsg" && a[0] === "dispatch")
       .map(([, a]) => a[1]),
     ["focusmon,DP-2", "view,2,0", "focusid,141"],
+  );
+  // workspace() reads active monitor + active_tags, and release() focuses
+  // a visible non-Opensky window on the active monitor rather than jumping tags.
+  const wsCalls = [];
+  const wsDriver = linux(
+    mangoEnv,
+    async (file, args) => {
+      wsCalls.push([file, args]);
+      if (file === "mmsg" && args[1] === "all-monitors")
+        return JSON.stringify({
+          monitors: [
+            {
+              name: "DP-1",
+              active: true,
+              x: 1920,
+              y: 0,
+              width: 2560,
+              height: 1440,
+              active_tags: [2],
+              active_client: { id: 55, appid: "zen" },
+            },
+          ],
+        });
+      if (file === "mmsg" && args[1] === "all-clients")
+        return JSON.stringify({
+          clients: [
+            {
+              id: 3,
+              pid: 1111,
+              appid: "T3Code",
+              monitor: "DP-1",
+              is_visible: false,
+              is_minimized: false,
+            },
+            {
+              id: 55,
+              pid: 2222,
+              appid: "zen",
+              monitor: "DP-1",
+              is_visible: true,
+              is_minimized: false,
+            },
+          ],
+        });
+      return JSON.stringify({ success: true });
+    },
+    (bin) => bin === "ydotool",
+  );
+  assert.equal(await wsDriver.workspace(), "DP-1:2");
+  await wsDriver.release();
+  assert.ok(
+    wsCalls.some(
+      ([f, a]) => f === "mmsg" && a[0] === "dispatch" && a[1] === "focusid,55",
+    ),
   );
   await driver.type("café");
   assert.equal(clip, "previous-clip");

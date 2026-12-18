@@ -1286,6 +1286,7 @@ const media = (kind, arg) =>
   unseen && kind !== "record"
     ? unseen.read(() => takeMedia(kind, arg))
     : takeMedia(kind, arg);
+let capturedWorkspace = null;
 async function takeMedia(kind, arg) {
   if (driver.gnome && kind === "record") shared();
   if (compositor && kind !== "record") {
@@ -1297,6 +1298,8 @@ async function takeMedia(kind, arg) {
     }
     if (kind !== "crop" && driver.frame) {
       const output = await driver.monitor();
+      if (driver.mango)
+        capturedWorkspace = await driver.workspace().catch(() => null);
       const shot = await driver.frame(output);
       if (!shot.length) throw Error("No screen image from the desktop.");
       return "data:image/jpeg;base64," + shot.toString("base64");
@@ -1525,6 +1528,16 @@ async function execute(steps, localOnly, resolveStep) {
   const skipGuard = localOnly || mangoUnattended;
   const bounds = compositor ? await driver.monitor() : primary().bounds;
   if (driver.mango) await driver.focusedWindow(signal).catch(() => {});
+  let expectedWorkspace =
+    driver.mango && !localOnly
+      ? capturedWorkspace || (await driver.workspace(signal).catch(() => null))
+      : null;
+  const checkWorkspace = async () => {
+    if (!driver.mango || !expectedWorkspace) return;
+    const nowWs = await driver.workspace(signal).catch(() => null);
+    if (nowWs && nowWs !== expectedWorkspace)
+      throw Error("Paused · Workspace changed.");
+  };
   let last = await cursor(),
     result = "";
   const check = async (reviewed = false) => {
@@ -1554,6 +1567,8 @@ async function execute(steps, localOnly, resolveStep) {
     const a = s.action;
     if (token !== epoch) throw Error("Cancelled");
     const pointerInput = a.includes("click") || a === "scroll";
+    if (!["label", "line", "box", "open", "record", "wait"].includes(a))
+      await checkWorkspace();
     if (!["label", "line", "box", "open", "record"].includes(a)) await check();
     status(doing(s));
     // Approval may move the pointer. Preserve the original destination for
@@ -1688,6 +1703,10 @@ async function execute(steps, localOnly, resolveStep) {
     if (a === "open") {
       await openProgram(s.text);
       if (!localOnly) await delay(220);
+      if (driver.mango && expectedWorkspace)
+        expectedWorkspace = capturedWorkspace =
+          (await driver.workspace(signal).catch(() => null)) ||
+          expectedWorkspace;
       await verify();
       if (guard.unverified) break;
       continue;
@@ -1781,6 +1800,12 @@ async function execute(steps, localOnly, resolveStep) {
       if (sendEscape) globalShortcut.unregister("Escape");
       try {
         await driver.press(s.text, signal);
+        if (driver.mango && expectedWorkspace && /\bmeta\+/i.test(s.text)) {
+          await delay(80);
+          expectedWorkspace = capturedWorkspace =
+            (await driver.workspace(signal).catch(() => null)) ||
+            expectedWorkspace;
+        }
       } finally {
         if (sendEscape && token === epoch && (busy || voice)) watchEscape();
       }
@@ -1934,8 +1959,21 @@ function connect() {
       acted = false;
       return isWorkflow(text) ? runWorkflow(text, true) : undefined;
     },
-    observe: (frame, share = true) =>
-      guard.observe(frame, share && config.shareControls === true),
+    observe: async (frame, share = true) => {
+      const base = await guard.observe(
+        frame,
+        share && config.shareControls === true,
+      );
+      if (!driver.mango) return base;
+      const [ws, focused] = await Promise.all([
+        driver.workspace().catch(() => null),
+        driver.focusedWindow().catch(() => null),
+      ]);
+      const meta = ws
+        ? `[Mango workspace ${ws}${focused?.appid ? ` · focused: ${focused.appid}` : ""}]`
+        : "";
+      return [meta, base].filter(Boolean).join("\n");
+    },
     point: (text) => guard.point(text, config.language),
     openApp: async (text) => {
       const switched = await handleModelSwitch(text);
@@ -1958,14 +1996,16 @@ function connect() {
       act(steps, !!localOnly && !steps.some((s) => needsReview(s))),
     // After doing something, a few words are enough. An answer stays open.
     done: (message) =>
-      message.startsWith("Paused · ")
-        ? stop(message)
-        : finish(
-            tr(message),
-            acted && message.length <= 48 && !/[\n?]/.test(message)
-              ? "done"
-              : "reply",
-          ),
+      message === "Paused · Workspace changed."
+        ? finish("Workspace changed", "note")
+        : message.startsWith("Paused · ")
+          ? stop(message)
+          : finish(
+              tr(message),
+              acted && message.length <= 48 && !/[\n?]/.test(message)
+                ? "done"
+                : "reply",
+            ),
     missed: () => finish(tr("Didn’t catch that. Try again?"), "missed"),
     preview: () => visibility?.restore(),
     error: stop,
