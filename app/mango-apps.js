@@ -1,18 +1,61 @@
-// Mango-native zero-token app switcher and .desktop launcher.
-// Focuses already-open Mango windows across monitors/tags in <1ms, or launches
-// installed desktop applications safely without shell interpolation.
+// Mango-native zero-token voice & text commands:
+// - Direct websites & web searches (EN + IT) via xdg-open
+// - Italian dictation ("scrivi …" / "digita …") via ydotool / clipboard paste
+// - Instant Mango window/tag/monitor & browser shortcuts (EN + IT)
+// - Already-open Mango window focus (<1ms) + installed .desktop app launcher
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { takeProviderEnvironment } = require("./providers");
 
+const PREFIX =
+  /^(?:(?:hey|ehi),?\s+)?(?:open\s*sky,?\s+)?(?:(?:please|per\s+favore),?\s+)?/i;
+const SUFFIX = /(?:\s+(?:please|per\s+favore))?[.!?。]*$/i;
+
 const EN_OPEN =
-  /^(?:(?:hey,?\s+)?open\s*sky,?\s+)?(?:please,?\s+)?(?:open|launch|start|switch\s+to|go\s+to|focus|show)\s+(?:the\s+)?(.+?)(?:\s+please)?[.!?]*$/i;
+  /^(?:open|launch|start|switch\s+to|go\s+to|focus|show)\s+(?:the\s+)?(.+?)(?:\s+in\s+(?:the\s+)?browser)?$/i;
 const IT_OPEN =
-  /^(?:(?:hey,?\s+)?open\s*sky,?\s+)?(?:per\s+favore,?\s+)?(?:apri|aprimi|avvia|lancia|vai\s+su|passa\s+a|mostra|metti)\s+(?:il\s+|la\s+|lo\s+|l['’]|i\s+|gli\s+|le\s+)?(.+?)(?:\s+per\s+favore)?[.!?]*$/i;
+  /^(?:apri|aprimi|avvia|lancia|vai\s+su|passa\s+a|mostra|metti)\s+(?:il\s+|la\s+|lo\s+|l['’]|i\s+|gli\s+|le\s+)?(.+?)(?:\s+(?:nel|sul|col)\s+browser)?$/i;
 const COMPOUND =
-  /[,;?\n]|\b(?:and|then|to|with|for|in|on|at|e|ed|poi|per|con|su|nel|nella|nello)\b|https?:\/\/|\.[a-z]{2,4}\b/i;
+  /[,;?\n]|\b(?:and|then|to|with|for|in|on|at|e|ed|poi|per|con|su|nel|nella|nello)\b/i;
+
+const KNOWN_SITES = {
+  wikipedia: (it) =>
+    it ? "https://it.wikipedia.org" : "https://en.wikipedia.org",
+  youtube: () => "https://www.youtube.com",
+  github: () => "https://github.com",
+  gmail: () => "https://mail.google.com",
+  google: () => "https://www.google.com",
+  reddit: () => "https://www.reddit.com",
+  chatgpt: () => "https://chatgpt.com",
+  amazon: (it) => (it ? "https://www.amazon.it" : "https://www.amazon.com"),
+  hackernews: () => "https://news.ycombinator.com",
+  googlemaps: () => "https://maps.google.com",
+  maps: () => "https://maps.google.com",
+  translate: () => "https://translate.google.com",
+  traduttore: () => "https://translate.google.com",
+  googletranslate: () => "https://translate.google.com",
+};
+
+const SEARCH_ENGINES = {
+  google: (q) => `https://www.google.com/search?q=${encodeURIComponent(q)}`,
+  wikipedia: (q, it) =>
+    `https://${it ? "it" : "en"}.wikipedia.org/w/index.php?search=${encodeURIComponent(q)}`,
+  youtube: (q) =>
+    `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`,
+  github: (q) => `https://github.com/search?q=${encodeURIComponent(q)}`,
+  amazon: (q, it) =>
+    `https://www.amazon.${it ? "it" : "com"}/s?k=${encodeURIComponent(q)}`,
+};
+
+function stripPolite(input) {
+  return String(input || "")
+    .trim()
+    .replace(PREFIX, "")
+    .replace(SUFFIX, "")
+    .trim();
+}
 
 function norm(value) {
   return String(value || "")
@@ -22,17 +65,161 @@ function norm(value) {
     .replace(/[^a-z0-9]+/g, "");
 }
 
+function parseOpenUrl(input, language) {
+  const clean = stripPolite(input);
+  if (!clean || clean.length > 160) return null;
+  const isItalian =
+    language === "it" || /^(?:apri|aprimi|vai|cerca|cercami)/i.test(clean);
+
+  // Search patterns: "cerca <q> su wikipedia" / "cerca su wikipedia <q>" / "search <q> on google"
+  let m =
+    /^(?:cerca|cercami)\s+(.+?)\s+su\s+(google|wikipedia|youtube|github|amazon)$/i.exec(
+      clean,
+    ) ||
+    /^(?:cerca|cercami)\s+su\s+(google|wikipedia|youtube|github|amazon)\s+(.+)$/i.exec(
+      clean,
+    );
+  if (m) {
+    const engineFirst = Object.hasOwn(SEARCH_ENGINES, m[1].toLowerCase());
+    const engine = (engineFirst ? m[1] : m[2]).toLowerCase();
+    const query = (engineFirst ? m[2] : m[1]).trim();
+    if (query) {
+      return {
+        url: SEARCH_ENGINES[engine](query, true),
+        label: `${engine}: ${query}`,
+      };
+    }
+  }
+  m =
+    /^search\s+(.+?)\s+on\s+(google|wikipedia|youtube|github|amazon)$/i.exec(
+      clean,
+    ) ||
+    /^search\s+(google|wikipedia|youtube|github|amazon)\s+for\s+(.+)$/i.exec(
+      clean,
+    );
+  if (m) {
+    const engineFirst = Object.hasOwn(SEARCH_ENGINES, m[1].toLowerCase());
+    const engine = (engineFirst ? m[1] : m[2]).toLowerCase();
+    const query = (engineFirst ? m[2] : m[1]).trim();
+    if (query) {
+      return {
+        url: SEARCH_ENGINES[engine](query, isItalian),
+        label: `${engine}: ${query}`,
+      };
+    }
+  }
+
+  // Open site / domain: "apri wikipedia", "vai su github.com", "open reddit"
+  const openMatch = EN_OPEN.exec(clean) || IT_OPEN.exec(clean);
+  if (!openMatch) return null;
+  const target = openMatch[1].trim();
+  if (!target || COMPOUND.test(target)) return null;
+
+  const key = norm(target);
+  if (Object.hasOwn(KNOWN_SITES, key)) {
+    return { url: KNOWN_SITES[key](isItalian), label: target };
+  }
+  const explicitUrl =
+    /^(?:https?:\/\/)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(\/\S*)?$/i.exec(target);
+  if (explicitUrl) {
+    const url = /^https?:\/\//i.test(target) ? target : "https://" + target;
+    return { url, label: explicitUrl[1] };
+  }
+  return null;
+}
+
 function parseOpenApp(input) {
   if (typeof input !== "string") return null;
-  const trimmed = input.trim();
-  if (!trimmed || trimmed.length > 80) return null;
-  const match = EN_OPEN.exec(trimmed) || IT_OPEN.exec(trimmed);
+  const clean = stripPolite(input);
+  if (!clean || clean.length > 80) return null;
+  const match = EN_OPEN.exec(clean) || IT_OPEN.exec(clean);
   if (!match) return null;
   const target = match[1].trim();
-  if (!target || target.split(/\s+/).length > 4 || COMPOUND.test(target))
+  if (
+    !target ||
+    target.split(/\s+/).length > 4 ||
+    COMPOUND.test(target) ||
+    /https?:\/\/|\.[a-z]{2,4}\b/i.test(target)
+  )
     return null;
   const key = norm(target);
   return key.length >= 2 ? { raw: target, key } : null;
+}
+
+function parseMangoQuick(input) {
+  const clean = stripPolite(input);
+  if (!clean || clean.length > 240) return null;
+
+  // Italian dictation: "scrivi <testo>" / "digita <testo>"
+  const dict = /^(?:scrivi|digita)\s+([\s\S]+)$/i.exec(clean);
+  if (dict && dict[1].trim()) return { kind: "type", text: dict[1].trim() };
+
+  const low = clean.toLowerCase();
+  if (
+    /^(?:chiudi\s+(?:la\s+|questa\s+)?finestra|close\s+(?:the\s+|this\s+)?window)$/.test(
+      low,
+    )
+  )
+    return { kind: "window", action: "close", label: "Closed window" };
+  if (
+    /^(?:(?:metti\s+a\s+|attiva\s+)?schermo\s+intero|fullscreen|toggle\s+fullscreen)$/.test(
+      low,
+    )
+  )
+    return {
+      kind: "window",
+      action: "toggle_fullscreen",
+      label: "Toggled fullscreen",
+    };
+  if (/^(?:massimizza(?:\s+la\s+finestra)?|maximize(?:\s+window)?)$/.test(low))
+    return {
+      kind: "window",
+      action: "toggle_maximize",
+      label: "Toggled maximize",
+    };
+  if (/^(?:(?:apri\s+(?:una\s+)?)?nuova\s+scheda|new\s+tab)$/.test(low))
+    return { kind: "press", key: "primary+t", label: "New tab" };
+  if (
+    /^(?:chiudi\s+(?:la\s+|questa\s+)?scheda|close\s+(?:the\s+|this\s+)?tab)$/.test(
+      low,
+    )
+  )
+    return { kind: "press", key: "primary+w", label: "Closed tab" };
+  if (/^(?:copia|copy)$/.test(low))
+    return { kind: "press", key: "primary+c", label: "Copied" };
+  if (/^(?:incolla|paste)$/.test(low))
+    return { kind: "press", key: "primary+v", label: "Pasted" };
+  if (/^(?:annulla|undo)$/.test(low))
+    return { kind: "press", key: "primary+z", label: "Undone" };
+  if (/^(?:torna\s+indietro|pagina\s+precedente|go\s+back)$/.test(low))
+    return { kind: "press", key: "alt+left", label: "Back" };
+  if (/^(?:vai\s+avanti|pagina\s+successiva|go\s+forward)$/.test(low))
+    return { kind: "press", key: "alt+right", label: "Forward" };
+  if (
+    /^(?:ricarica(?:\s+la\s+pagina)?|aggiorna(?:\s+la\s+pagina)?|reload(?:\s+page)?|refresh(?:\s+page)?)$/.test(
+      low,
+    )
+  )
+    return { kind: "press", key: "primary+r", label: "Reloaded" };
+  if (
+    /^(?:altro\s+monitor|cambia\s+monitor|switch\s+monitor|other\s+monitor)$/.test(
+      low,
+    )
+  )
+    return { kind: "switch_monitor", label: "Switched monitor" };
+
+  const tagMatch =
+    /^(?:(?:vai\s+(?:allo|al|su|sullo)\s+|passa\s+(?:allo|al)\s+|switch\s+to\s+|go\s+to\s+)?(?:spazio|tag|workspace|desktop)\s+([1-9]))$/.exec(
+      low,
+    );
+  if (tagMatch) {
+    return {
+      kind: "tag",
+      tag: Number(tagMatch[1]),
+      label: `Tag ${tagMatch[1]}`,
+    };
+  }
+  return null;
 }
 
 function findMangoWindow(clients, queryKey) {
@@ -206,11 +393,74 @@ function findDesktopEntry(queryKey, dirs = defaultDesktopDirs()) {
   return best;
 }
 
+function spawnDetached(bin, args, env, spawnProcess) {
+  const childEnv = { ...env };
+  takeProviderEnvironment(childEnv);
+  return new Promise((resolve, reject) => {
+    const child = spawnProcess(bin, args, {
+      env: childEnv,
+      stdio: "ignore",
+      detached: true,
+    });
+    child.once("error", reject);
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
+
 async function openMangoApp(
   input,
-  { driver, env = process.env, dirs, spawnProcess = spawn, signal } = {},
+  {
+    driver,
+    env = process.env,
+    language,
+    dirs,
+    spawnProcess = spawn,
+    signal,
+  } = {},
 ) {
   if (!driver?.mango) return null;
+
+  // 1. Instant local commands (dictation, window/tag/monitor, browser shortcuts)
+  const quick = parseMangoQuick(input);
+  if (quick) {
+    if (quick.kind === "type") {
+      await driver.type(quick.text, signal);
+      return "Typed";
+    }
+    if (quick.kind === "press") {
+      await driver.press(quick.key, signal);
+      return quick.label;
+    }
+    if (quick.kind === "window") {
+      await driver.windowAction(quick.action, null, [], signal);
+      return quick.label;
+    }
+    if (quick.kind === "switch_monitor") {
+      const mons = await driver.monitors(signal);
+      const other = mons.find((m) => !m.active);
+      if (other) {
+        await driver.focusMonitor?.(other.name, signal);
+        return `Monitor ${other.name}`;
+      }
+      return null;
+    }
+    if (quick.kind === "tag") {
+      await driver.switchTag?.(quick.tag, signal);
+      return quick.label;
+    }
+  }
+
+  // 2. Direct websites & web searches via xdg-open
+  const site = parseOpenUrl(input, language);
+  if (site) {
+    await spawnDetached("xdg-open", [site.url], env, spawnProcess);
+    return `Opened ${site.label}`;
+  }
+
+  // 3. Focus an already-open Mango window, or launch an installed .desktop app
   const parsed = parseOpenApp(input);
   if (!parsed) return null;
   try {
@@ -226,26 +476,15 @@ async function openMangoApp(
   }
   const entry = findDesktopEntry(parsed.key, dirs || defaultDesktopDirs(env));
   if (!entry) return null;
-  const childEnv = { ...env };
-  takeProviderEnvironment(childEnv);
-  await new Promise((resolve, reject) => {
-    const [bin, ...args] = entry.argv;
-    const child = spawnProcess(bin, args, {
-      env: childEnv,
-      stdio: "ignore",
-      detached: true,
-    });
-    child.once("error", reject);
-    child.once("spawn", () => {
-      child.unref();
-      resolve();
-    });
-  });
+  const [bin, ...args] = entry.argv;
+  await spawnDetached(bin, args, env, spawnProcess);
   return `Opened ${entry.name}`;
 }
 
 module.exports = {
   parseOpenApp,
+  parseOpenUrl,
+  parseMangoQuick,
   findMangoWindow,
   findDesktopEntry,
   splitExec,

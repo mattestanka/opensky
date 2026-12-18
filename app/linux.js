@@ -453,6 +453,23 @@ function linux(
         return null;
       }
     },
+    async focusMonitor(name, signal) {
+      if (!mango) throw Error("Monitor switching requires Mango.");
+      if (typeof name !== "string" || !/^[\w.-]+$/.test(name))
+        throw Error("Invalid monitor name.");
+      return mangoJson(
+        ["dispatch", "focusmon," + name],
+        "Mango monitor focus",
+        signal,
+      );
+    },
+    async switchTag(tag, signal) {
+      if (!mango) throw Error("Tag switching requires Mango.");
+      const n = Number(tag);
+      if (!Number.isSafeInteger(n) || n < 1 || n > 9)
+        throw Error("Invalid tag number.");
+      return mangoJson(["dispatch", `view,${n},0`], "Mango tag switch", signal);
+    },
     async windowAction(action, id, args = [], signal) {
       if (!mango) throw Error("Window actions require Mango.");
       const safeInt = (v) => {

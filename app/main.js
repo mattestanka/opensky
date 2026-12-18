@@ -917,9 +917,27 @@ handle("testAccess", async () => {
   return state;
 });
 const layout = new BarBounds();
+// On Mango, XWayland doesn't know about Wayland layer-shell status bars
+// (e.g. Noctalia at the top edge), so reserve 38px at the top when unshifted.
+function barArea(display = shared()) {
+  const a = display.workArea;
+  if (driver.mango && a.y === display.bounds.y && a.height > 200)
+    return { x: a.x, y: a.y + 38, width: a.width, height: a.height - 38 };
+  return a;
+}
+const barScreen = {
+  getDisplayMatching: (r) => {
+    const d = screen.getDisplayMatching(r);
+    return { ...d, workArea: barArea(d) };
+  },
+  getPrimaryDisplay: () => {
+    const d = screen.getPrimaryDisplay();
+    return { ...d, workArea: barArea(d) };
+  },
+};
 function position(size) {
   const bounds = bar.getBounds();
-  const next = layout.fit(screen, bounds, size);
+  const next = layout.fit(driver.mango ? barScreen : screen, bounds, size);
   if (Object.keys(next).some((key) => next[key] !== bounds[key]))
     bar.setBounds(next);
   // macOS draws the shadow from the shape of the window's contents.
@@ -989,7 +1007,7 @@ async function show({ listen = true } = {}) {
   if (driver.mango && !bar.isVisible()) {
     await driver.monitor().catch(() => {});
     if (bar.isDestroyed()) return;
-    const area = shared().workArea;
+    const area = barArea();
     const current = bar.getBounds();
     if (
       current.x + current.width <= area.x ||
@@ -1868,7 +1886,7 @@ function connect() {
     preferences: [
       languageInstructions(config.language),
       driver.mango &&
-        "On Linux Mango Wayland: NEVER press bare meta or super alone (it is unsupported). To open the app launcher/search, press meta+space.",
+        "On Linux Mango Wayland: NEVER press bare meta or super alone (it is unsupported). To open the app launcher/search, press meta+space. Never claim you opened a website or completed an action unless the latest screenshot visibly confirms it.",
       config.preferences,
     ]
       .filter(Boolean)
@@ -1884,7 +1902,12 @@ function connect() {
       guard.observe(frame, share && config.shareControls === true),
     point: (text) => guard.point(text, config.language),
     openApp: driver.mango
-      ? (text) => openMangoApp(text, { driver, signal: guard.signal })
+      ? (text) =>
+          openMangoApp(text, {
+            driver,
+            language: languageCode(config.language),
+            signal: guard.signal,
+          })
       : undefined,
     partial: (text) => ui("partial", text),
     numbers: (text) => {
@@ -2304,6 +2327,7 @@ async function run(input) {
       if (driver.mango) {
         const opened = await openMangoApp(input, {
           driver,
+          language: languageCode(config.language),
           signal: guard.signal,
         });
         if (opened) {
@@ -2480,7 +2504,7 @@ else
       });
     bar.on("focus", barFocused);
     bar.webContents.on("before-input-event", (_, input) => barTyped(input));
-    bar.setBounds(layout.place(primary().workArea, null));
+    bar.setBounds(layout.place(barArea(primary()), null));
     if (process.platform === "win32")
       stopActiveWatch = watchActiveWindow(bar, () => {
         previous = driver.active();

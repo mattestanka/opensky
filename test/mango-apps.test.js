@@ -5,11 +5,76 @@ const os = require("node:os");
 const path = require("node:path");
 const {
   parseOpenApp,
+  parseOpenUrl,
+  parseMangoQuick,
   findMangoWindow,
   findDesktopEntry,
   splitExec,
   openMangoApp,
 } = require("../app/mango-apps");
+
+test("parseOpenUrl handles Italian and English sites, explicit domains and searches", () => {
+  assert.deepEqual(parseOpenUrl("Apri Wikipedia nel browser", "it"), {
+    url: "https://it.wikipedia.org",
+    label: "Wikipedia",
+  });
+  assert.deepEqual(parseOpenUrl("open wikipedia", "en"), {
+    url: "https://en.wikipedia.org",
+    label: "wikipedia",
+  });
+  assert.deepEqual(parseOpenUrl("vai su news.ycombinator.com", "it"), {
+    url: "https://news.ycombinator.com",
+    label: "news.ycombinator.com",
+  });
+  assert.deepEqual(parseOpenUrl("cerca Wayland su Wikipedia", "it"), {
+    url: "https://it.wikipedia.org/w/index.php?search=Wayland",
+    label: "wikipedia: Wayland",
+  });
+  assert.deepEqual(parseOpenUrl("cerca su youtube jazz", "it"), {
+    url: "https://www.youtube.com/results?search_query=jazz",
+    label: "youtube: jazz",
+  });
+  assert.deepEqual(parseOpenUrl("search rust async on google", "en"), {
+    url: "https://www.google.com/search?q=rust%20async",
+    label: "google: rust async",
+  });
+  assert.equal(parseOpenUrl("apri FreeCAD", "it"), null);
+});
+
+test("parseMangoQuick handles Italian dictation, window/tag/monitor and browser shortcuts", () => {
+  assert.deepEqual(parseMangoQuick("scrivi ciao mondo!"), {
+    kind: "type",
+    text: "ciao mondo",
+  });
+  assert.deepEqual(parseMangoQuick("digita test 123"), {
+    kind: "type",
+    text: "test 123",
+  });
+  assert.deepEqual(parseMangoQuick("chiudi scheda"), {
+    kind: "press",
+    key: "primary+w",
+    label: "Closed tab",
+  });
+  assert.deepEqual(parseMangoQuick("nuova scheda"), {
+    kind: "press",
+    key: "primary+t",
+    label: "New tab",
+  });
+  assert.deepEqual(parseMangoQuick("schermo intero"), {
+    kind: "window",
+    action: "toggle_fullscreen",
+    label: "Toggled fullscreen",
+  });
+  assert.deepEqual(parseMangoQuick("vai allo spazio 3"), {
+    kind: "tag",
+    tag: 3,
+    label: "Tag 3",
+  });
+  assert.deepEqual(parseMangoQuick("altro monitor"), {
+    kind: "switch_monitor",
+    label: "Switched monitor",
+  });
+});
 
 test("parseOpenApp parses English and Italian app-open requests and skips multi-step tasks", () => {
   assert.deepEqual(parseOpenApp("open FreeCAD"), {

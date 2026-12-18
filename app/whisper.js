@@ -10,6 +10,15 @@ const { wave } = require("./speech");
 const model = "ggml-base-q5_1.bin";
 const modelDigest =
   "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898";
+// Larger local models (e.g. large-v3-turbo on NVIDIA CUDA) are picked up
+// automatically when placed alongside whisper-server.
+const upgradedModels = [
+  "ggml-large-v3-turbo-q5_0.bin",
+  "ggml-large-v3-turbo-q8_0.bin",
+  "ggml-large-v3-turbo.bin",
+  "ggml-medium-q5_0.bin",
+  "ggml-small-q5_1.bin",
+];
 function programs(platform) {
   return platform === "win32"
     ? ["whisper-server.exe", "whisper-server-compat.exe"]
@@ -148,9 +157,23 @@ class PackagedServer {
 }
 
 class WhisperServer extends PackagedServer {
+  modelFile() {
+    const custom = process.env.OPENSKY_WHISPER_MODEL;
+    if (
+      custom &&
+      /^[\w.-]+\.bin$/.test(custom) &&
+      existsSync(join(this.dir, custom))
+    )
+      return custom;
+    for (const candidate of upgradedModels)
+      if (existsSync(join(this.dir, candidate))) return candidate;
+    return model;
+  }
   available() {
-    return files(this.platform).every((name) =>
-      existsSync(join(this.dir, name)),
+    return (
+      [...programs(this.platform), "LICENSE"].every((name) =>
+        existsSync(join(this.dir, name)),
+      ) && existsSync(join(this.dir, this.modelFile()))
     );
   }
   args(port, path) {
@@ -158,7 +181,7 @@ class WhisperServer extends PackagedServer {
     // characters outside the Windows code page, like some account names.
     return [
       ["--host", "127.0.0.1", "--port", String(port)],
-      ["--request-path", path, "--model", model],
+      ["--request-path", path, "--model", this.modelFile()],
     ].flat();
   }
   async warm(url, options) {
