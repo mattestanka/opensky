@@ -1468,6 +1468,7 @@ function createDesktopTools({
       const preferences =
         "You are a focused desktop worker delegated by another AI agent on Linux (Mango Wayland). " +
         "Complete the requested desktop job cleanly in as few rounds as possible. " +
+        "For web browsers: use primary+t for a new tab, primary+l for the address bar, primary+w to close a tab, scroll dy of 400-700 for a half-page scroll (positive = down, negative = up), and wait (seconds: 2) after pressing enter on a URL before inspecting. " +
         "When done or blocked, report back concisely: (1) what you did, (2) what you observed, (3) any problems/errors and suggested solutions.";
 
       let outcome;

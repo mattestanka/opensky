@@ -131,7 +131,7 @@ test("meta maps to logo for wtype on Hyprland and stays super for xdotool on X11
     ["xdotool", ["key", "--clearmodifiers", "super+d"], undefined, undefined],
   ]);
 });
-test("Mango uses mmsg, ydotool and wtype for monitors, pointer, clicks, scroll, capture and focus", async () => {
+test("Mango uses mmsg and ydotool for monitors, pointer, clicks, scroll, keys, capture and focus", async () => {
   const mangoEnv = {
     MANGO_INSTANCE_SIGNATURE: "/run/user/1000/mango.sock",
     WAYLAND_DISPLAY: "wayland-0",
@@ -235,11 +235,111 @@ test("Mango uses mmsg, ydotool and wtype for monitors, pointer, clicks, scroll, 
       ["ydotool", ["click", "0xC1"], undefined],
       ["ydotool", ["click", "0xC2"], undefined],
       ["ydotool", ["mousemove", "-w", "--", "0", "-3"], undefined],
-      ["wtype", ["-M", "ctrl", "-k", "c", "-m", "ctrl"], undefined],
-      ["wtype", ["-"], "hi"],
+      [
+        "ydotool",
+        ["key", "-d", "12", "29:1", "46:1", "46:0", "29:0"],
+        undefined,
+      ],
+      ["ydotool", ["type", "-d", "2", "-H", "2", "-f", "-"], "hi"],
       ["mmsg", ["dispatch", "focuslast"], undefined],
     ],
   );
+});
+test("Mango ydotool keyboard handles Unicode via clipboard restore, releases modifiers on abort, and supports cross-monitor focus", async () => {
+  const mangoEnv = {
+    MANGO_INSTANCE_SIGNATURE: "/run/user/1000/mango.sock",
+    WAYLAND_DISPLAY: "wayland-0",
+  };
+  const calls = [];
+  let clip = "previous-clip";
+  const driver = linux(
+    mangoEnv,
+    async (file, args, stdin, signal) => {
+      calls.push([file, args, stdin]);
+      if (file === "mmsg" && args[1] === "all-clients")
+        return JSON.stringify({
+          clients: [
+            {
+              id: 141,
+              pid: 9999,
+              appid: "zen",
+              monitor: "DP-2",
+              tags: [2],
+              is_visible: false,
+            },
+          ],
+        });
+      if (file === "mmsg" && args[1] === "focusing-client")
+        return JSON.stringify({
+          id: 3,
+          pid: 1111,
+          appid: "t3",
+          monitor: "DP-1",
+        });
+      if (file === "mmsg" && args[0] === "dispatch")
+        return JSON.stringify({ success: true });
+      if (file === "wl-paste") return Buffer.from(clip);
+      if (file === "wl-copy") {
+        clip = String(stdin);
+        return Buffer.from("");
+      }
+      if (file === "ydotool" && signal) {
+        return new Promise((_, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => {
+              const err = Error("aborted");
+              err.code = "ABORT_ERR";
+              reject(err);
+            },
+            { once: true },
+          );
+        });
+      }
+      return Buffer.from("");
+    },
+    (bin) => ["ydotool", "wl-copy", "wl-paste"].includes(bin),
+  );
+  await driver.windowAction("focus", 141);
+  assert.deepEqual(
+    calls
+      .filter(([f, a]) => f === "mmsg" && a[0] === "dispatch")
+      .map(([, a]) => a[1]),
+    ["focusmon,DP-2", "view,2,0", "focusid,141"],
+  );
+  await driver.type("café");
+  assert.equal(clip, "previous-clip");
+  assert.ok(
+    calls.some(
+      ([f, a]) =>
+        f === "ydotool" && a.join(" ") === "key -d 12 29:1 47:1 47:0 29:0",
+    ),
+  );
+  const ctrl = new AbortController();
+  const pending = driver.press("primary+t", ctrl.signal);
+  ctrl.abort(Error("Cancelled"));
+  await assert.rejects(pending);
+  assert.ok(
+    calls.some(
+      ([f, a]) => f === "ydotool" && a.join(" ") === "key -d 4 20:0 29:0",
+    ),
+  );
+  // Fallback to wtype when ydotool is not installed on Mango
+  const wtypeCalls = [];
+  const wtypeOnly = linux(
+    mangoEnv,
+    async (file, args, stdin) => {
+      wtypeCalls.push([file, args, stdin]);
+      return Buffer.from("");
+    },
+    (bin) => bin === "wtype" || bin === "wlrctl",
+  );
+  await wtypeOnly.press("primary+t");
+  await wtypeOnly.type("ok");
+  assert.deepEqual(wtypeCalls, [
+    ["wtype", ["-M", "ctrl", "-k", "t", "-m", "ctrl"], undefined],
+    ["wtype", ["-"], "ok"],
+  ]);
 });
 test("Mango prefers unprivileged wlrctl when installed and handles boundary stalls", async () => {
   const mangoEnv = {

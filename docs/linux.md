@@ -59,10 +59,10 @@ Keep the executable and its resources together. Add `~/.local/bin` to your deskt
 
 Hyprland can intercept Ctrl + Space and Esc. Run `omarchy menu keybindings --print` to check for conflicts, then copy the [Opensky shortcuts and window rules](../packaging/omarchy/opensky.lua) into `~/.config/hypr/bindings.lua`. These rules use Omarchy’s Lua configuration and keep the bar floating.
 
-| Shortcut | Terminal command | What it does |
-| --- | --- | --- |
-| Super + Alt + O | `opensky` | Open Opensky or bring the bar back. |
-| Super + Alt + Esc | `opensky --stop` | End the session and hide the bar. |
+| Shortcut          | Terminal command | What it does                        |
+| ----------------- | ---------------- | ----------------------------------- |
+| Super + Alt + O   | `opensky`        | Open Opensky or bring the bar back. |
+| Super + Alt + Esc | `opensky --stop` | End the session and hide the bar.   |
 
 If Opensky is outside your `PATH`, use the absolute path in both bindings. Try the stop shortcut before asking a model to control your desktop.
 
@@ -70,11 +70,10 @@ If Opensky is outside your `PATH`, use the absolute path in both bindings. Try t
 
 Opensky detects a Mango session automatically via `MANGO_INSTANCE_SIGNATURE` and talks directly to the Mango IPC socket for active-monitor bounds, pointer tracking, focused-window checks and focus handback. It works across multiple monitors by following the active monitor.
 
-Install `grim`, `wtype`, `xorg-xwayland` and either `wlrctl` (unprivileged, preferred) or `ydotool` (with `ydotoold` running) for pointer movement, clicks and scrolling. You can override the pointer tool with `OPENSKY_MANGO_POINTER=wlrctl` or `OPENSKY_MANGO_POINTER=ydotool`.
+Install `grim`, `ydotool` (with `ydotoold` running — preferred on Mango because it injects real physical evdev keycodes and avoids `wtype`'s synthetic keycode-1/Escape collision with compositor keybinds), `wl-clipboard` (for Unicode paste-and-restore), and `xorg-xwayland`. You can also use `wlrctl` for unprivileged pointer movement, or override tools with `OPENSKY_MANGO_POINTER=wlrctl|ydotool` and `OPENSKY_MANGO_KEYBOARD=ydotool|wtype`.
 
 ```sh
-sudo pacman -S --needed grim wtype xorg-xwayland
-yay -S --needed wlrctl
+sudo pacman -S --needed grim ydotool wl-clipboard xorg-xwayland
 ```
 
 Copy or source [packaging/mango/opensky.conf](../packaging/mango/opensky.conf) in `~/.config/mango/config.conf` so the Opensky bar floats without tiling, the overlay stays borderless and click-through, and shortcuts open or stop Opensky (`Super + Alt + Space` and `Super + Alt + Esc` by default).
@@ -153,12 +152,12 @@ The experimental niri and Sway mode skips login settings. If you use that mode, 
 
 For niri or Sway, use the four commands [above](#niri-and-sway). On other supported desktops, close private windows and open a blank document. Try these commands in the Opensky bar.
 
-| Type in the bar | What to check |
-| --- | --- |
-| `label Hello` | A temporary label appears on the desktop. |
-| `screenshot` | Paste the captured image into a local image editor. |
-| `type Hello` | The word “Hello” appears in the document when focus returns. |
-| `scroll down` | Point at a scrollable page and check that it moves. |
+| Type in the bar | What to check                                                |
+| --------------- | ------------------------------------------------------------ |
+| `label Hello`   | A temporary label appears on the desktop.                    |
+| `screenshot`    | Paste the captured image into a local image editor.          |
+| `type Hello`    | The word “Hello” appears in the document when focus returns. |
+| `scroll down`   | Point at a scrollable page and check that it moves.          |
 
 If you use display scaling, check that the pointer lands where you expect. **Stop if a click is off target.** On Linux, Opensky can detect pointer movement during a task but can’t reliably detect when you start typing.
 

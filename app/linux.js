@@ -113,6 +113,74 @@ const modifiers = {
   shift: "shift",
   meta: "super",
 };
+// Standard Linux evdev keycodes (input-event-codes.h) used by ydotool on Mango
+// so shortcuts send real physical keycodes instead of wtype's synthetic keymap
+// (which maps the first key to keycode 1 / KEY_ESC and trips compositor binds).
+const evdevModifiers = {
+  ctrl: 29,
+  alt: 56,
+  shift: 42,
+  super: 125,
+};
+const evdevKeys = {
+  1: 2,
+  2: 3,
+  3: 4,
+  4: 5,
+  5: 6,
+  6: 7,
+  7: 8,
+  8: 9,
+  9: 10,
+  0: 11,
+  minus: 12,
+  equal: 13,
+  BackSpace: 14,
+  Tab: 15,
+  q: 16,
+  w: 17,
+  e: 18,
+  r: 19,
+  t: 20,
+  y: 21,
+  u: 22,
+  i: 23,
+  o: 24,
+  p: 25,
+  bracketleft: 26,
+  bracketright: 27,
+  Return: 28,
+  a: 30,
+  s: 31,
+  d: 32,
+  f: 33,
+  g: 34,
+  h: 35,
+  j: 36,
+  k: 37,
+  l: 38,
+  z: 44,
+  x: 45,
+  c: 46,
+  v: 47,
+  b: 48,
+  n: 49,
+  m: 50,
+  comma: 51,
+  period: 52,
+  slash: 53,
+  space: 57,
+  Escape: 1,
+  Home: 102,
+  Up: 103,
+  Prior: 104,
+  Left: 105,
+  Right: 106,
+  End: 107,
+  Down: 108,
+  Next: 109,
+  Delete: 111,
+};
 function chord(value) {
   const parts = normalizeShortcut(value)
     .split("+")
@@ -185,6 +253,13 @@ function linux(
     if (has("wlrctl")) return "wlrctl";
     if (has("ydotool")) return "ydotool";
     throw Error("Install wlrctl or ydotool to use this command.");
+  }
+  function keyboardTool() {
+    if (env.OPENSKY_MANGO_KEYBOARD === "wtype") return "wtype";
+    if (env.OPENSKY_MANGO_KEYBOARD === "ydotool") return "ydotool";
+    if (has("ydotool")) return "ydotool";
+    if (has("wtype")) return "wtype";
+    throw Error("Install ydotool or wtype to use this command.");
   }
   function supported() {
     if (!hypr && !mango && env.WAYLAND_DISPLAY)
@@ -387,13 +462,38 @@ function linux(
       };
       const target = id != null ? ["client," + safeInt(id)] : [];
       switch (action) {
-        case "focus":
+        case "focus": {
           if (id == null) throw Error("focus requires a window id.");
+          const wid = safeInt(id);
+          const clients = await driver.windows(signal).catch(() => []);
+          const targetClient = clients.find((c) => c.id === Number(wid));
+          if (targetClient?.monitor) {
+            const focused = await driver.focusedWindow(signal);
+            if (focused?.monitor !== targetClient.monitor) {
+              await mangoJson(
+                ["dispatch", "focusmon," + targetClient.monitor],
+                "Mango monitor focus",
+                signal,
+              );
+            }
+            if (
+              !targetClient.is_visible &&
+              Array.isArray(targetClient.tags) &&
+              Number.isSafeInteger(targetClient.tags[0])
+            ) {
+              await mangoJson(
+                ["dispatch", `view,${targetClient.tags[0]},0`],
+                "Mango tag switch",
+                signal,
+              );
+            }
+          }
           return mangoJson(
-            ["dispatch", "focusid," + safeInt(id)],
+            ["dispatch", "focusid," + wid],
             "Mango focus",
             signal,
           );
+        }
         case "focus_last":
           return mangoJson(["dispatch", "focuslast"], "Mango focus", signal);
         case "move":
@@ -679,6 +779,38 @@ function linux(
       supported();
       signal?.throwIfAborted();
       const { mods, key } = chord(value);
+      if (mango && keyboardTool() === "ydotool") {
+        const modCodes = mods.map((m) => evdevModifiers[m]);
+        const keyCode = evdevKeys[key];
+        if (!keyCode || modCodes.some((c) => !c))
+          throw Error("Unsupported shortcut");
+        const down = [...modCodes.map((c) => c + ":1"), keyCode + ":1"];
+        const up = [
+          keyCode + ":0",
+          ...modCodes
+            .slice()
+            .reverse()
+            .map((c) => c + ":0"),
+        ];
+        try {
+          await (signal
+            ? exec(
+                "ydotool",
+                ["key", "-d", "12", ...down, ...up],
+                undefined,
+                signal,
+              )
+            : exec("ydotool", ["key", "-d", "12", ...down, ...up]));
+        } catch (error) {
+          if (signal?.aborted) {
+            try {
+              await exec("ydotool", ["key", "-d", "4", ...up]);
+            } catch {}
+          }
+          throw error;
+        }
+        return;
+      }
       if (hypr || mango) {
         const wtypeMods = mods.map((m) => (m === "super" ? "logo" : m));
         const args = [
@@ -709,6 +841,66 @@ function linux(
     },
     async type(text, signal) {
       supported();
+      if (mango && keyboardTool() === "ydotool") {
+        if (/^[\x09\x0a\x20-\x7e]+$/.test(text)) {
+          await exec(
+            "ydotool",
+            ["type", "-d", "2", "-H", "2", "-f", "-"],
+            text,
+            signal,
+          );
+          return;
+        }
+        if (has("wl-copy")) {
+          let previous = null;
+          if (has("wl-paste")) {
+            try {
+              previous = (
+                await exec(
+                  "wl-paste",
+                  ["--no-newline", "--type", "text/plain;charset=utf-8"],
+                  undefined,
+                  signal,
+                )
+              ).toString("utf8");
+            } catch {}
+          }
+          await exec(
+            "wl-copy",
+            ["--type", "text/plain;charset=utf-8"],
+            text,
+            signal,
+          );
+          const focused = await driver.focusedWindow(signal);
+          const isTerminal =
+            /ghostty|kitty|alacritty|wezterm|foot|konsole|terminal/i.test(
+              focused?.appid || "",
+            );
+          await driver.press(
+            isTerminal ? "primary+shift+v" : "primary+v",
+            signal,
+          );
+          if (previous !== null && has("wl-paste")) {
+            await new Promise((r) => setTimeout(r, 70));
+            try {
+              const current = (
+                await exec(
+                  "wl-paste",
+                  ["--no-newline", "--type", "text/plain;charset=utf-8"],
+                  undefined,
+                )
+              ).toString("utf8");
+              if (current === text)
+                await exec(
+                  "wl-copy",
+                  ["--type", "text/plain;charset=utf-8"],
+                  previous,
+                );
+            } catch {}
+          }
+          return;
+        }
+      }
       if (hypr || mango) await exec("wtype", ["-"], text, signal);
       else
         await exec(

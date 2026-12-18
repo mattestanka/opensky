@@ -1659,7 +1659,11 @@ async function execute(steps, localOnly, resolveStep) {
       continue;
     }
     if (a === "wait") {
-      await delay(400);
+      const ms =
+        Number.isFinite(s.seconds) && s.seconds > 0
+          ? Math.min(10_000, Math.round(s.seconds * 1000))
+          : 400;
+      await delay(ms);
       continue;
     }
     if (mac && !systemPreferences.isTrustedAccessibilityClient(false))

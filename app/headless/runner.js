@@ -140,7 +140,11 @@ function createRunner({
         continue;
       }
       if (a === "wait") {
-        await pause(400);
+        const ms =
+          Number.isFinite(s.seconds) && s.seconds > 0
+            ? Math.min(10_000, Math.round(s.seconds * 1000))
+            : 400;
+        await pause(ms);
         continue;
       }
       if (s.x != null && (a === "move" || pointerInput)) {
@@ -194,11 +198,13 @@ function createRunner({
         const linux = platform === "linux";
         // A Mac gets the same key events as in the app, in parts of at most 60
         // characters. A line break never goes out alone.
-        const chunks = linux
-          ? [...s.text]
-          : platform === "darwin"
-            ? macText(s.text)
-            : s.text.match(/.{1,60}/gsu);
+        const chunks = driver.mango
+          ? s.text.match(/.{1,24}/gsu)
+          : linux
+            ? [...s.text]
+            : platform === "darwin"
+              ? macText(s.text)
+              : s.text.match(/.{1,60}/gsu);
         for (const chunk of chunks) {
           await check();
           await send("type", chunk, signal);

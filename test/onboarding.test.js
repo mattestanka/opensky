@@ -215,7 +215,7 @@ test("permission checks represent the active OS and missing Omarchy tools", () =
     null,
     false,
     { WAYLAND_DISPLAY: "wayland-0" },
-    (bin) => ["wtype", "ydotool", "grim"].includes(bin),
+    (bin) => ["ydotool", "grim"].includes(bin),
     false,
     true,
   );

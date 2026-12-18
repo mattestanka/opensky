@@ -58,11 +58,15 @@ function permissions(
     };
   }
   const mangoPointer = has("wlrctl") || has("ydotool");
+  const mangoKeyboard = has("ydotool") || has("wtype");
   const missing = (
     hypr
       ? ["hyprctl", "wtype", "wlrctl"]
       : mango
-        ? ["wtype", ...(mangoPointer ? [] : ["wlrctl"])]
+        ? [
+            ...(mangoKeyboard ? [] : ["ydotool"]),
+            ...(mangoPointer ? [] : ["wlrctl"]),
+          ]
         : ["xdotool"]
   ).filter((bin) => !has(bin));
   const unsupported = env.WAYLAND_DISPLAY && !hypr && !mango;

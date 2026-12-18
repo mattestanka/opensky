@@ -514,8 +514,15 @@ const TOOLS = [
         steps: { type: "integer" },
         button: { type: "string", enum: ["left", "right", "middle"] },
         count: { type: "integer" },
-        dx: { type: "number" },
-        dy: { type: "number" },
+        dx: {
+          type: "number",
+          description: "Horizontal scroll amount (100 ≈ 1 wheel notch).",
+        },
+        dy: {
+          type: "number",
+          description:
+            "Vertical scroll amount (100 ≈ 1 wheel notch, positive = down, e.g. 500 for half a page).",
+        },
         text: { type: "string" },
         value: { type: "number" },
         key: { type: "string" },
